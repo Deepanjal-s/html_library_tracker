@@ -4,6 +4,10 @@
    decides what this account may read and change. Google (Firebase) sign-in keeps the older screens unchanged.
    This file keeps its own data and never writes this browser's lib_* data: the old saveData() would copy
    whatever is in state.books into localStorage, so school data is never put there.
+   Students come from the school Ledger through two functions from backend migration 014: library_find_students
+   (search as the librarian types) and library_get_students (names for the student ids on loans and reservations).
+   They work for library-only librarians too, return only id / admission no. / name / class / section / roll no.,
+   and nothing reads the students table directly.
    Needs library-import.js, and the page's own state, toast(), setupAutocomplete(), downloadCSV() and Chart. */
 (function () {
     'use strict';
@@ -17,7 +21,7 @@
     let active = false, pendingImport = null, loadSeq = 0;
     const data = blank();
     function blank() {
-        return { schoolId: null, userId: null, books: [], copies: [], openLoans: [], pastLoans: [], reservations: [], students: new Map(), studentsVisible: false, loaded: false };
+        return { schoolId: null, userId: null, books: [], copies: [], openLoans: [], pastLoans: [], reservations: [], loaded: false };
     }
 
     const client = () => (window.LibrarianSignin && window.LibrarianSignin.getClient()) || null;
@@ -56,13 +60,97 @@
             q(sb.from('library_loans').select(LOAN_COLS).not('returned_at', 'is', null).order('returned_at', { ascending: false }).limit(300)),
             q(sb.from('library_reservations').select('id,book_id,student_id,status,loan_id,created_at,updated_at').order('created_at', { ascending: false }).limit(500)),
         ]);
-        // Students come from the Ledger. A Ledger admin can read them; a Library-only account may see none (RLS).
-        let students = [];
-        try { students = await q(sb.from('students').select('id,admission_number,name,class,section').order('name').limit(5000)); } catch (_) { students = []; }
+        if (seq !== loadSeq) return;
+        // Names for the students on these loans and reservations (library_get_students, 50 ids per call).
+        await fillLabels([...(openLoans || []), ...(pastLoans || []), ...(reservations || [])].map(x => x.student_id));
         if (seq !== loadSeq) return;
         Object.assign(data, { books: books || [], copies: copies || [], openLoans: openLoans || [], pastLoans: pastLoans || [], reservations: reservations || [], loaded: true });
-        data.students = new Map((students || []).map(s => [s.id, { id: s.id, admission: s.admission_number || '', name: s.name || '', class: [s.class, s.section].filter(Boolean).join(' ') }]));
-        data.studentsVisible = data.students.size > 0;
+    }
+
+    // ---------- Students (backend migration 014) ----------
+    const MIN_CHARS = 2, DEBOUNCE_MS = 250, ID_CHUNK = 50;
+    const studentCache = new Map(); // id -> student, for this sign-in only (memory, never localStorage)
+    const askedIds = new Set();     // ids already sent to library_get_students, so a missing one is not asked again
+    let session = 0, studentProblem = null, listAllDenied = false;
+    const PROBLEM_TEXT = {
+        denied: 'This account does not have Library access for this school, so students cannot be looked up.',
+        missing: 'Student search is not set up on the school database yet. Ask the admin to run migration 014.',
+    };
+    function lookupProblem(error) {
+        const code = error && error.code, msg = String((error && error.message) || '');
+        if (code === 'PGRST202' || code === '42883' || /could not find the function|function .* does not exist/i.test(msg)) return 'missing';
+        if (code === '42501' || /Library access required|permission denied/i.test(msg)) return 'denied';
+        return null;
+    }
+    function lookupError(error) {
+        const problem = lookupProblem(error);
+        if (problem) studentProblem = problem;
+        console.warn('Library cloud: student lookup:', error && error.message);
+        return problem ? PROBLEM_TEXT[problem] : friendly(error);
+    }
+    function remember(rows, sid) {
+        return (rows || []).map(r => {
+            const s = { id: r.id, admission: r.admission_number || '', name: r.name || '', class: [r.class, r.section].filter(Boolean).join(' ') };
+            if (sid === session) studentCache.set(s.id, s);
+            return s;
+        });
+    }
+    async function findStudents(query, limit) {
+        const sid = session;
+        const rows = await q(client().rpc('library_find_students', { p_query: query, p_limit: limit || 20 }));
+        if (sid === session) studentProblem = null;
+        return remember(rows, sid);
+    }
+    async function fillLabels(ids) {
+        const want = [...new Set(ids.filter(id => id && !studentCache.has(id) && !askedIds.has(id)))];
+        const sb = client(), sid = session;
+        if (!sb || !want.length) return;
+        const chunks = [];
+        for (let i = 0; i < want.length; i += ID_CHUNK) chunks.push(want.slice(i, i + ID_CHUNK));
+        await Promise.all(chunks.map(async chunk => {
+            chunk.forEach(id => askedIds.add(id));
+            try { remember(await q(sb.rpc('library_get_students', { p_ids: chunk })), sid); }
+            catch (e) { if (sid !== session) return; if (!lookupProblem(e)) chunk.forEach(id => askedIds.delete(id)); lookupError(e); }
+        }));
+    }
+    // One search box: only the newest query's answer is shown, and nothing is sent below 2 characters.
+    // allowEmpty: an empty box asks for the first 50 students, which only Library/Ledger admins may do.
+    function makeSearch(render, allowEmpty) { return { render, allowEmpty, query: null, seq: 0, timer: null, status: 'idle', results: [], error: '' }; }
+    function search(s, text) {
+        const query = String(text || '').trim();
+        if (query === s.query) return;
+        s.query = query; clearTimeout(s.timer);
+        const seq = ++s.seq, sid = session, listAll = query === '' && s.allowEmpty && !listAllDenied;
+        s.results = [];
+        if (query.length < MIN_CHARS && !listAll) { s.status = 'short'; return; }
+        s.status = 'loading';
+        s.timer = setTimeout(async () => {
+            const current = () => seq === s.seq && sid === session;
+            try {
+                const rows = await findStudents(query, listAll ? 50 : 20);
+                if (!current()) return; // a newer query (or a sign-out) came first
+                s.results = rows; s.status = rows.length ? 'done' : 'none';
+            } catch (e) {
+                if (!current()) return;
+                if (listAll && e && e.code === '22023') { listAllDenied = true; s.status = 'short'; }
+                else { s.status = 'error'; s.error = lookupError(e); }
+            }
+            s.render();
+        }, listAll ? 0 : DEBOUNCE_MS);
+    }
+    function searchNote(s) {
+        if (s.status === 'loading') return 'Searching…';
+        if (s.status === 'none') return 'No students found.';
+        if (s.status === 'error') return s.error;
+        return studentProblem ? PROBLEM_TEXT[studentProblem] : 'Type at least 2 letters of a name or admission number.';
+    }
+    const quickSearch = makeSearch(() => renderStudentsQuick(), true);
+    const pageSearch = makeSearch(() => renderStudentsPage(), true);
+    const pickSearch = makeSearch(() => renderPicker(), false);
+    function resetStudents() {
+        session++;
+        studentCache.clear(); askedIds.clear(); studentProblem = null; listAllDenied = false;
+        for (const s of [quickSearch, pageSearch, pickSearch]) { clearTimeout(s.timer); Object.assign(s, { query: null, seq: s.seq + 1, status: 'idle', results: [], error: '' }); }
     }
 
     // ---------- Derived views ----------
@@ -70,7 +158,7 @@
     const copyOf = id => data.copies.find(c => c.id === id) || null;
     const openLoanOf = copyId => data.openLoans.find(l => l.copy_id === copyId) || null;
     function studentLabel(id) {
-        const s = data.students.get(id);
+        const s = studentCache.get(id);
         return s ? `${s.name} (@${s.admission})` : `Student #${String(id || '').slice(0, 6)}`;
     }
     function loanState(loan) { return L.dueStatus(loan.due_at, loan.returned_at); }
@@ -114,7 +202,7 @@
         $('statBooks').textContent = all.length;
         $('statBorrowed').textContent = onLoan;
         $('statAvailable').textContent = all.filter(r => r.status === 'available').length;
-        $('studentCount').textContent = `(${data.students.size})`;
+        $('studentCount').textContent = '';
         const overdue = data.openLoans.filter(l => loanState(l) === 'overdue').length;
         const events = [];
         for (const l of [...data.openLoans, ...data.pastLoans]) {
@@ -135,16 +223,10 @@
 
     function renderStudentsQuick() {
         const box = $('studentQuickList');
-        if (!data.studentsVisible) { box.innerHTML = `<div class="empty-state text-sm">${esc(noStudentsText())}</div>`; return; }
-        const search = $('studentQuickSearch').value.toLowerCase();
-        const list = [...data.students.values()].filter(s => !search || `${s.admission} ${s.name} ${s.class}`.toLowerCase().includes(search));
-        if (!list.length) { box.innerHTML = '<div class="empty-state text-sm">No students found.</div>'; return; }
-        box.innerHTML = list.slice(0, 20).map(s => `<div style="padding:4px 0;border-bottom:1px solid var(--gray-100);font-size:13px;display:flex;justify-content:space-between;">
-                <span><span class="tag tag-@">@${esc(s.admission)}</span> ${esc(s.name)}</span><span class="text-muted text-sm">${esc(s.class)}</span></div>`).join('')
-            + (list.length > 20 ? `<div class="text-muted text-sm" style="padding:4px 0;">+ ${list.length - 20} more...</div>` : '');
-    }
-    function noStudentsText() {
-        return 'Students come from the school Ledger. This account cannot see the student list; ask the school admin for student access. Books, returns and reservations still work.';
+        search(quickSearch, $('studentQuickSearch').value);
+        if (quickSearch.status !== 'done') { box.innerHTML = `<div class="empty-state text-sm" data-student-note>${esc(searchNote(quickSearch))}</div>`; return; }
+        box.innerHTML = quickSearch.results.map(s => `<div style="padding:4px 0;border-bottom:1px solid var(--gray-100);font-size:13px;display:flex;justify-content:space-between;">
+                <span><span class="tag tag-@">@${esc(s.admission)}</span> ${esc(s.name)}</span><span class="text-muted text-sm">${esc(s.class)}</span></div>`).join('');
     }
 
     // ---------- Catalog ----------
@@ -252,11 +334,10 @@
     // ---------- Students page ----------
     function renderStudentsPage() {
         const box = $('studentsPageList');
-        $('totalStudents').textContent = data.students.size;
-        if (!data.studentsVisible) { box.textContent = noStudentsText(); return; }
-        const query = $('studentSearch').value.trim().toLowerCase();
-        const list = [...data.students.values()].filter(s => !query || `${s.admission} ${s.name}`.toLowerCase().includes(query));
-        if (!list.length) { box.textContent = 'No students found.'; return; }
+        $('totalStudents').textContent = '—'; // only searches are possible now, so the total is not known here
+        search(pageSearch, $('studentSearch').value);
+        if (pageSearch.status !== 'done') { box.innerHTML = `<p class="text-muted" data-student-note>${esc(searchNote(pageSearch))}</p>`; return; }
+        const list = pageSearch.results;
         const onLoan = id => data.openLoans.filter(l => l.student_id === id).length;
         box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Admission Number</th><th>Student Name</th><th>Class</th><th>On loan</th></tr></thead><tbody>
             ${list.map(s => `<tr><td>${esc(s.admission)}</td><td>${esc(s.name)}</td><td>${esc(s.class || '-')}</td><td>${onLoan(s.id)}</td></tr>`).join('')}
@@ -347,21 +428,46 @@
     }
 
     // ---------- Loans ----------
-    let bookItems = [], studentItems = [];
+    let bookItems = [];
     function openBorrow(copyId, studentId) {
         $('borrowModal').classList.add('open');
         $('borrowType').value = 'borrow';
         state.borrowBookId = copyId || null;
-        state.borrowStudentId = studentId || null;
+        state.borrowStudentId = studentId && studentCache.has(studentId) ? studentId : null;
         bookItems = data.copies.filter(c => c.status !== 'archived').map(c => ({ label: copyTitle(c.id), value: c.id, type: 'book' }));
-        studentItems = [...data.students.values()].map(s => ({ label: `${s.name} (@${s.admission})`, value: s.id, type: 'student' }));
         $('borrowBook').value = copyId ? copyTitle(copyId) : '';
-        $('borrowStudent').value = studentId && data.students.has(studentId) ? studentLabel(studentId) : '';
-        $('cloudBorrowHint').textContent = data.studentsVisible
-            ? 'Issue: the due date is 14 days from today (school default). Return: choose the book; the student is optional.'
-            : 'This account cannot see the student list, so it can only return books here. Issue books from a reservation (Reservations tab), or ask the school admin for student access.';
+        bindPicker().value = state.borrowStudentId ? studentLabel(studentId) : '';
+        Object.assign(pickSearch, { query: null, seq: pickSearch.seq + 1, status: 'idle', results: [] });
+        $('studentAutocomplete').classList.remove('open');
+        $('cloudBorrowHint').textContent = 'Issue: type 2 or more letters of the student\'s name or admission number and pick from the list. '
+            + 'The due date is 14 days from today (school default). Return: choose the book; the student is optional.'
+            + (studentProblem ? ' ' + PROBLEM_TEXT[studentProblem] : '');
         setupAutocomplete('borrowBook', 'bookAutocomplete', bookItems);
-        setupAutocomplete('borrowStudent', 'studentAutocomplete', studentItems);
+    }
+    // The student box searches the school database as the librarian types. The input is swapped for a fresh copy
+    // so listeners left by earlier setupAutocomplete() calls (which filter a fixed list) cannot fire on it.
+    function bindPicker() {
+        const old = $('borrowStudent'), input = old.cloneNode(true);
+        old.replaceWith(input);
+        input.addEventListener('input', () => { state.borrowStudentId = null; search(pickSearch, input.value); renderPicker(); });
+        input.addEventListener('focus', () => { if (input.value.trim()) renderPicker(); });
+        input.addEventListener('blur', () => setTimeout(() => $('studentAutocomplete').classList.remove('open'), 200));
+        $('studentAutocomplete').onclick = event => {
+            const item = event.target.closest('.item[data-value]');
+            if (!item || !studentCache.has(item.dataset.value)) return;
+            state.borrowStudentId = item.dataset.value;
+            $('borrowStudent').value = studentLabel(item.dataset.value);
+            $('studentAutocomplete').classList.remove('open');
+        };
+        return input;
+    }
+    function renderPicker() {
+        const input = $('borrowStudent'), list = $('studentAutocomplete');
+        if (!input.value.trim() || document.activeElement !== input) { list.classList.remove('open'); return; }
+        list.innerHTML = pickSearch.status === 'done'
+            ? pickSearch.results.map(s => `<div class="item" data-value="${esc(s.id)}" data-type="student">${esc(studentLabel(s.id))}${s.class ? ` <span class="text-muted text-sm">${esc(s.class)}</span>` : ''}</div>`).join('')
+            : `<div class="text-muted text-sm" data-student-note style="padding:8px 12px;">${esc(searchNote(pickSearch))}</div>`;
+        list.classList.add('open');
     }
     function resolveCopy(text) {
         if (!text) return null;
@@ -374,13 +480,21 @@
         const free = byTitle.filter(c => !openLoanOf(c.id));
         return free.length === 1 ? free[0] : byTitle.length === 1 ? byTitle[0] : null;
     }
-    function resolveStudent(text) {
+    // The student picked from the list, or else one active student whose admission number (or full name) is the
+    // typed text, found with library_find_students. Throws on a lookup error.
+    async function resolveStudent(text, loose) {
         if (!text) return null;
-        const item = studentItems.find(i => i.label === text);
-        if (item) return data.students.get(item.value);
-        const adm = ((text.match(/@([^()@]+)\)?\s*$/) || [])[1] || text).trim().toLowerCase();
-        const all = [...data.students.values()];
-        return all.find(s => s.admission.toLowerCase() === adm) || (() => { const m = all.filter(s => s.name.toLowerCase() === text.toLowerCase()); return m.length === 1 ? m[0] : null; })();
+        const picked = state.borrowStudentId && studentCache.get(state.borrowStudentId);
+        if (picked && studentLabel(picked.id) === text) return picked;
+        const adm = ((text.match(/@([^()@]+)\)?\s*$/) || [])[1] || text).trim();
+        const query = adm.length >= MIN_CHARS ? adm : text.trim();
+        if (query.length < MIN_CHARS) return null;
+        const found = await findStudents(query, 20);
+        const exact = found.find(s => s.admission.toLowerCase() === adm.toLowerCase());
+        if (exact) return exact;
+        const byName = found.filter(s => s.name.toLowerCase() === text.toLowerCase() || studentLabel(s.id) === text);
+        if (byName.length === 1) return byName[0];
+        return loose && found.length === 1 ? found[0] : null;
     }
     async function submitBorrow() {
         const type = $('borrowType').value;
@@ -391,15 +505,19 @@
             if (type === 'borrow') {
                 if (copy.status === 'archived') { toast('This copy is archived.', 'error'); return; }
                 if (openLoanOf(copy.id)) { toast('This copy is already on loan.', 'error'); return; }
-                const student = resolveStudent($('borrowStudent').value.trim());
-                if (!student) { toast(data.studentsVisible ? 'Student not found. Please select from the list.' : noStudentsText(), 'error'); return; }
+                let student;
+                try { student = await resolveStudent($('borrowStudent').value.trim()); }
+                catch (e) { toast(lookupError(e), 'error'); return; }
+                if (!student) { toast('Student not found. Type 2 or more letters and select from the list.', 'error'); return; }
                 // due_at is left out on purpose: the database sets issued_at + 14 days.
                 const loan = await q(client().from('library_loans').insert({ school_id: data.schoolId, copy_id: copy.id, student_id: student.id }).select(LOAN_COLS).single());
                 toast(`✅ Issued "${title}" to ${student.name}. Due ${L.formatDate(loan.due_at)}.`, 'success');
             } else {
                 const loan = openLoanOf(copy.id);
                 if (!loan) { toast('This copy is not on loan.', 'error'); return; }
-                const typed = $('borrowStudent').value.trim(), student = typed && resolveStudent(typed);
+                const typed = $('borrowStudent').value.trim();
+                let student = null;
+                if (typed) { try { student = await resolveStudent(typed); } catch (e) { student = null; } } // the student is optional on a return
                 if (typed && student && student.id !== loan.student_id) { toast('This book was borrowed by a different student.', 'error'); return; }
                 await returnLoan(loan.id, true);
                 toast(`✅ Returned "${title}".`, 'success');
@@ -442,7 +560,7 @@
     }
 
     // ---------- Scanner and CSV ----------
-    function scan(mode, input) {
+    async function scan(mode, input) {
         const text = input.trim().toLowerCase();
         if (mode === 'book') {
             const copy = data.copies.find(c => c.accession_no.toLowerCase() === text)
@@ -451,8 +569,10 @@
             if (!copy) { toast('No single copy matches. Try the accession number.', 'warning'); return; }
             closeScanner(); openBorrow(copy.id, null);
         } else {
-            const student = resolveStudent(input.trim()) || [...data.students.values()].filter(s => s.name.toLowerCase().includes(text)).reduce((one, s, i, all) => (all.length === 1 ? s : one), null);
-            if (!student) { toast(data.studentsVisible ? 'Student not found.' : noStudentsText(), 'warning'); return; }
+            let student;
+            try { student = await resolveStudent(input.trim(), true); }
+            catch (e) { toast(lookupError(e), 'warning'); return; }
+            if (!student) { toast(text.length < MIN_CHARS ? 'Type at least 2 letters of a name or admission number.' : 'Student not found.', 'warning'); return; }
             closeScanner(); openBorrow(null, student.id);
         }
     }
@@ -460,7 +580,7 @@
         const cell = v => { const s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const head = ['accession_no', 'title', 'author', 'isbn', 'status', 'tags', 'borrowed_by_admission', 'due_at'];
         const out = rows().filter(r => r.copyId).map(r => {
-            const s = r.loan && data.students.get(r.loan.student_id);
+            const s = r.loan && studentCache.get(r.loan.student_id);
             return [r.accession, r.title, r.author, r.isbn, r.status, r.tags.join(';'), s ? s.admission : '', r.loan ? r.loan.due_at : ''].map(cell);
         });
         downloadCSV([head, ...out], 'library_catalog.csv');
@@ -520,6 +640,7 @@
     function enter() {
         active = true;
         Object.assign(data, blank());
+        resetStudents();
         document.body.classList.add('cloud-mode');
         setTxOptions(true);
         $('cloudSchoolName').textContent = window.LibrarianSignin.getSchoolName() || 'your school';
@@ -531,6 +652,7 @@
         active = false;
         loadSeq++;
         Object.assign(data, blank());
+        resetStudents();
         pendingImport = null;
         document.body.classList.remove('cloud-mode');
         setTxOptions(false);

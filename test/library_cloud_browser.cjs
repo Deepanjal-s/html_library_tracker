@@ -72,9 +72,28 @@ function importLocal(payload,dryRun){
  return {...n,dry_run:dryRun,unmatched_students:unmatched};
 }
 const calls=[];
+// Backend migration 014: library_find_students / library_get_students, following its rules. rpcMode switches to
+// "function not there yet" (PGRST202) or "no Library access" (42501); rpcDelay slows chosen searches (stale-answer test).
+let rpcMode='ok';const rpcDelay={},rpcLog=[];
+const studentCols=s=>({id:s.id,admission_number:s.admission_number,name:s.name,class:s.class,section:s.section,roll_number:s.roll_number||null});
+function studentRpc(path,body){
+ if(rpcMode==='missing')throw new PgError('PGRST202',`Could not find the function public.${path.slice(4)} in the schema cache`,404);
+ if(rpcMode==='denied')throw new PgError('42501','Library access required.',403);
+ const [,role]=users[currentUser.email];
+ if(path==='rpc/library_find_students'){
+  const q=String(body.p_query??'').trim().toLowerCase();rpcLog.push({fn:'find',q:body.p_query,limit:body.p_limit});
+  if(q.length<2&&!(q===''&&['admin','super_admin'].includes(role)))throw new PgError('22023','Type at least 2 characters to search for a student.',400);
+  return db.students.filter(s=>s.status!=='inactive'&&(q===''||s.name.toLowerCase().includes(q)||s.admission_number.toLowerCase().startsWith(q)))
+   .sort((a,b)=>a.name.toLowerCase().localeCompare(b.name.toLowerCase())).slice(0,Math.max(1,Math.min(body.p_limit??20,50))).map(studentCols);
+ }
+ const ids=body.p_ids||[];rpcLog.push({fn:'get',n:ids.length});
+ if(ids.length>50)throw new PgError('22023','Ask for at most 50 students at a time.',400);
+ return db.students.filter(s=>ids.includes(s.id)).map(studentCols);
+}
 function rest(method,url,body,headers){
  const path=url.pathname.replace('/rest/v1/','');calls.push(`${method} ${path}`);
  if(path==='rpc/ledger_school_id')return SCHOOL;
+ if(path==='rpc/library_find_students'||path==='rpc/library_get_students')return studentRpc(path,body);
  if(path==='rpc/library_import_local'){calls.push(`import dry_run=${body.dry_run}`);return importLocal(body.payload,body.dry_run);}
  if(path==='rpc/library_issue_reservation'){
   const r=db.library_reservations.find(x=>x.id===body.p_reservation);const c=db.library_copies.find(x=>x.id===body.p_copy);
@@ -169,6 +188,8 @@ const LOCAL={
     }
     if(url.pathname==='/auth/v1/user')return route.fulfill({headers,json:{id:currentUser.id,email:currentUser.email,user_metadata:{}}});
     if(url.pathname==='/auth/v1/logout')return route.fulfill({status:204,headers});
+    const wait=url.pathname==='/rest/v1/rpc/library_find_students'?rpcDelay[String(body.p_query||'').trim().toLowerCase()]||0:0;
+    if(wait)await new Promise(r=>setTimeout(r,wait));
     try{
      const out=rest(request.method(),url,body,request.headers());
      const single=(request.headers()['accept']||'').includes('vnd.pgrst.object');
@@ -263,6 +284,45 @@ const LOCAL={
   ok(/TEST-021 Wanted Book/.test(await page.textContent('#activeBorrowedBooks')),'Currently borrowed list shows the issued book');
   await nav('students');ok(/TEST-001/.test(await page.textContent('#studentsPageList')),'Students page lists the Ledger students (read only)');
 
+  // ---- W17: students through library_find_students (014), never the students table ----
+  const finds=()=>rpcLog.filter(r=>r.fn==='find');
+  await page.fill('#studentSearch','TEST-002');await page.waitForFunction(()=>/Test Student 002/.test(document.getElementById('studentsPageList').textContent));
+  ok(!/Test Student 001/.test(await page.textContent('#studentsPageList')),'Students page: search by admission number goes through library_find_students');
+  await page.fill('#studentSearch','x');await page.waitForTimeout(400);
+  ok(/Type at least 2 letters/.test(await page.textContent('#studentsPageList')),'Students page: one letter asks for at least 2');
+  await page.fill('#studentSearch','');
+  await nav('catalog');await page.locator('#catalogBody tr:has-text("Copy #5002") [data-cloud-action="issue"]').click();
+  let n=finds().length;
+  await page.click('#borrowStudent');await page.keyboard.type('T');await page.waitForTimeout(500);
+  ok(finds().length===n&&/Type at least 2 letters/.test(await page.textContent('#studentAutocomplete')),'Picker: 1 character sends nothing and says "Type at least 2 letters"');
+  await page.fill('#borrowStudent','');n=finds().length;
+  await page.type('#borrowStudent','Test Stu',{delay:40});await page.waitForSelector('#studentAutocomplete .item[data-value]');
+  ok(finds().length===n+1&&finds().at(-1).q==='Test Stu','Picker: typing quickly sends one search after the pause (debounced)');
+  await page.fill('#borrowStudent','zzz-nobody');await page.waitForSelector('#studentAutocomplete :text("No students found")');ok(true,'Picker: "No students found"');
+  rpcDelay['test student 00']=900;n=finds().length;
+  await page.fill('#borrowStudent','Test Student 00');await page.waitForTimeout(400);
+  ok(/Searching/.test(await page.textContent('#studentAutocomplete')),'Picker: shows "Searching…" while waiting');
+  await page.fill('#borrowStudent','Test Student 002');await page.waitForSelector('#studentAutocomplete .item[data-value]');
+  await page.waitForTimeout(900);
+  const items=await page.locator('#studentAutocomplete .item[data-value]').allTextContents();
+  ok(finds().length===n+2&&items.length===1&&/Test Student 002/.test(items[0]),'Picker: the slow answer to the older query is ignored');
+  delete rpcDelay['test student 00'];
+  await page.click('#studentAutocomplete .item[data-value]');
+  ok(await page.inputValue('#borrowStudent')==='Test Student 002 (@TEST-002)','Picker: picking fills the student');
+  await page.click('#borrowModal button:has-text("Submit")');
+  await page.waitForSelector('#catalogBody tr:has-text("Copy #5002"):has-text("on loan")');
+  const picked=db.library_loans.find(l=>l.copy_id===db.library_copies.find(c=>c.accession_no==='5002').id&&!l.returned_at);
+  ok(picked&&picked.student_id===S2,'Picker: the loan is issued with the picked student_id');
+  await page.locator('#catalogBody tr:has-text("Copy #5002") [data-cloud-action="return"]').click();
+  await page.waitForSelector('#catalogBody tr:has-text("Copy #5002"):has-text("available")');
+  await page.locator('#catalogBody tr:has-text("Copy #5002") [data-cloud-action="issue"]').click();
+  rpcMode='missing';await page.click('#borrowStudent');await page.keyboard.type('Test S');
+  await page.waitForSelector('#studentAutocomplete :text("run migration 014")');ok(true,'Picker: function missing says "ask the admin to run migration 014"');
+  rpcMode='denied';await page.fill('#borrowStudent','Test St');await page.click('#borrowStudent');
+  await page.waitForSelector('#studentAutocomplete :text("does not have Library access")');ok(true,'Picker: 42501 says the account has no Library access');
+  rpcMode='ok';await page.click('#borrowModal .modal-close');
+  ok(!calls.includes('GET students'),'The students table is never read directly');
+
   // ---- Import from this browser: preview, confirm, then a second run is all duplicates ----
   await nav('settings');
   ok(await page.isVisible('#importLocalBtn'),'Settings: "Import from this browser" is shown');
@@ -285,15 +345,43 @@ const LOCAL={
   ok(calls.filter(c=>c==='import dry_run=false').length===1,'Only one real import call');
   await nav('catalog');ok(/TEST-001 Atlas/.test(await page.textContent('#catalogBody')),'Imported books appear in the catalog');
 
-  // ---- Library-only librarian: cannot see students ----
+  // ---- Library-only librarian: finds students through the 014 functions ----
   await page.click('#logoutBtn');await page.waitForSelector('#loginPage',{state:'visible'});
   ok(!(await page.evaluate(()=>document.body.classList.contains('cloud-mode'))),'Sign out leaves the school-database mode');
+  // 55 more made-up students with past loans, and one loan of a student the school does not return: 58 ids.
+  const extra=Array.from({length:55},(_,i)=>({id:uuid(),school_id:SCHOOL,admission_number:`TEST-${100+i}`,name:`Test Student ${100+i}`,class:'7',section:'B',status:i===54?'inactive':'active'}));
+  db.students.push(...extra);const ghost=uuid(),copy9001=db.library_copies.find(c=>c.accession_no==='9001').id;
+  for(const sid of [...extra.map(x=>x.id),ghost])db.library_loans.push({id:uuid(),school_id:SCHOOL,copy_id:copy9001,student_id:sid,issued_at:iso(Date.now()-40*DAY),due_at:iso(Date.now()-26*DAY),returned_at:iso(Date.now()-30*DAY),issued_by:null,legacy_id:null});
+  let gets=rpcLog.length;
   await librarianSignIn('librarian@test.local');
-  await nav('reservations');
+  const getCalls=rpcLog.slice(gets).filter(r=>r.fn==='get').map(r=>r.n).sort((a,b)=>b-a);
+  ok(getCalls.join()==='50,8','Names on loans: library_get_students asked in chunks of 50 (50 + 8 ids)');
+  ok(/Type at least 2 letters/.test(await page.textContent('#studentQuickList')),'Library-only account: dashboard student search asks for 2 letters (no full list)');
+  await nav('transactions');const tx=await page.textContent('#txBody');
+  ok(/Test Student 001 \(@TEST-001\)/.test(tx)&&/Test Student 153 \(@TEST-153\)/.test(tx),'Library-only account: loans show names from library_get_students');
+  ok(/Test Student 154 \(@TEST-154\)/.test(tx),'Names on loans include a student who has left (inactive)');
+  ok(tx.includes(`Student #${ghost.slice(0,6)}`),'A student the school does not return shows "Student #xxxxxx"');
+  gets=rpcLog.length;await page.evaluate(()=>window.LibraryCloud.refresh());
+  ok(!rpcLog.slice(gets).some(r=>r.fn==='get'),'Refresh: names come from the session cache, no new library_get_students call');
   await nav('catalog');await page.locator('#catalogBody tr:has-text("Copy #5002") [data-cloud-action="issue"]').click();
-  ok(/cannot see the student list/.test(await page.textContent('#cloudBorrowHint')),'Library-only account: the issue dialog explains it cannot list students');
-  await page.click('#borrowModal .modal-close');
-  await nav('transactions');ok(/Student #/.test(await page.textContent('#txBody')),'Library-only account: loans show a student number, not a name');
+  const hint=await page.textContent('#cloudBorrowHint');
+  ok(/14 days/.test(hint)&&!/ask the school admin|cannot see the student list/.test(hint),'Library-only account: the issue dialog no longer says to ask for student access');
+  await page.click('#borrowStudent');await page.keyboard.type('TEST-150');await page.waitForSelector('#studentAutocomplete .item[data-value]');
+  await page.click('#studentAutocomplete .item[data-value]');await page.click('#borrowModal button:has-text("Submit")');
+  await page.waitForSelector('#catalogBody tr:has-text("Copy #5002"):has-text("Test Student 150")');
+  ok(db.library_loans.some(l=>l.student_id===extra[50].id&&!l.returned_at),'Library-only account: issues a loan to a student found by admission number');
+  await page.setViewportSize({width:390,height:844});
+  await nav('students');await page.fill('#studentSearch','Test Student 1');await page.waitForSelector('#studentsPageList table');
+  ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390),'390 px: students page search results have no sideways scroll');
+  await page.setViewportSize({width:1280,height:900});
+  await page.click('#logoutBtn');await page.waitForSelector('#loginPage',{state:'visible'});
+  // Migration 014 not applied yet: loans fall back to "Student #", and the issue dialog says what to do.
+  rpcMode='missing';await librarianSignIn('librarian@test.local');
+  await nav('transactions');ok(/Student #/.test(await page.textContent('#txBody')),'Without migration 014: loans show "Student #xxxxxx"');
+  await nav('catalog');await page.locator('#catalogBody tr:has-text("TEST-021") [data-cloud-action="issue"]').first().click();
+  ok(/run migration 014/.test(await page.textContent('#cloudBorrowHint')),'Without migration 014: the issue dialog says "ask the admin to run migration 014"');
+  await page.click('#borrowModal .modal-close');rpcMode='ok';
+  ok(!calls.includes('GET students'),'Library-only account never reads the students table');
   await page.click('#logoutBtn');await page.waitForSelector('#loginPage',{state:'visible'});
 
   // ---- Student: my loans and reservations, reserve and cancel ----
