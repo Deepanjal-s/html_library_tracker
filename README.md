@@ -36,6 +36,17 @@ For deployment, serve the repository as a static site over HTTPS and configure t
 
 The app shows its main interface to any user accepted by Firebase sign-in. Although the login screen says access is for authorized school staff, the code contains no staff email/domain allowlist or role check.
 
+## School PIN sign-in (librarians and students)
+
+These sit next to the Google sign-in and the admission + phone student login, which are unchanged. They only decide **who is signed in**; books, loans and reservations stay where they are today.
+
+- **Librarians:** *Librarian: school PIN + email* asks for the school PIN (the same PIN service as Ledger and LevelUp), then the staff email and password on that school's Supabase project. The account needs an active `app_access` row for the school with app `library` and role `librarian` (or `admin`/`super_admin`), or a Ledger `admin`/`super_admin` row. Others are refused and signed out again. [school-connection.js](school-connection.js), [librarian-signin.js](librarian-signin.js).
+- **Students:** *Student sign-in (school PIN)* uses the shared school sign-in at `sso.technikh.com` (app id `librarytracker`), the same as HTML Studio and Slide Studio: school PIN, then class PIN + phone, or the student's own password, plus "Set or change my password". The page then shows the student's name. The same card is in the Student Portal tab. [student-sso.js](student-sso.js), [student-password.js](student-password.js), [library-student-sso.js](library-student-sso.js).
+- Only the school PIN is remembered on the device. Phone numbers, class PINs and passwords are never stored.
+- The sign-in server accepts only the exact site origins in its `ALLOWED_ORIGINS`. Locally, serve the app on `http://localhost:<port>` and run the SSO on `http://localhost:3001`.
+
+Browser test (stubbed servers): `node test/library_sign_in_browser.cjs` from the repository root, with Playwright installed.
+
 ## Optional Supabase sync
 
 See [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md) for the inferred table schema, setup SQL, field descriptions, relationships, and access-control requirements.
@@ -101,6 +112,7 @@ All runtime dependencies are loaded directly in `index.html`:
 | Chart.js | 4.4.0 | Reports |
 
 - [index.html](index.html): application UI, styles, and logic.
+- School PIN sign-in: see the section above.
 - [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md): database setup and sync documentation.
 - [LICENSE](LICENSE): GNU Affero General Public License, version 3.
 
