@@ -25,6 +25,8 @@ const FIREBASE=`window.firebase={apps:[],initializeApp(){this.apps.push(1);},aut
     const session={student:{name:'Test Student 001'},school:{name:'Test School'},accountKey:'a',csrfToken:'c',expiresAt:Date.now()+3600000,passwords:true,mustSetPassword:!password};
     if(url.pathname==='/api/auth/session')return signedIn?json(200,session):json(401,{error:{code:'SIGN_IN_REQUIRED',message:'Sign in.'}});
     if(url.pathname==='/api/auth/logout'){signedIn=false;return route.fulfill({status:204,headers});}
+    // Library routes (W15b): this test only checks sign-in, so the student has no loans, reservations or books.
+    if(url.pathname.startsWith('/api/library/'))return signedIn?json(200,{data:[]}):json(401,{error:{code:'SIGN_IN_REQUIRED',message:'Sign in.'}});
     sent.push({path:url.pathname,body});
     const ok=url.pathname.endsWith('/password')||body.method==='class_pin'?body.classPin==='123456'&&body.phone==='9000000001':password&&body.password===password;
     if(!ok)return json(401,{error:{code:'STUDENT_REJECTED',message:"Those details didn't work."}});

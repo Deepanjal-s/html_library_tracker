@@ -1,8 +1,8 @@
 /* Librarian sign-in with the school PIN, then Supabase Auth email + password on that school's project,
    the same as Ledger and LevelUp staff. It sits next to "Sign in with Google" (Firebase), which is unchanged.
    Who may enter: an active app_access row for this school with app "library" and role librarian/admin/super_admin,
-   or a Ledger admin/super_admin. This only decides who can open the librarian screens; the library data
-   stays where it is today. Needs school-connection.js and supabase-js. PINs and passwords are never stored. */
+   or a Ledger admin/super_admin. After sign-in, library-cloud.js uses this same client for the library_* tables
+   (backend migration 013). Needs school-connection.js and supabase-js. PINs and passwords are never stored. */
 (function () {
     'use strict';
     const AUTH_STORAGE_KEY = 'libraryTracker.librarianAuth';
@@ -157,6 +157,6 @@
         restore();
     }
 
-    window.LibrarianSignin = { signOut, isActive: () => active };
+    window.LibrarianSignin = { signOut, isActive: () => active, getClient: () => (active ? client : null), getSchoolName: () => (connection ? connection.schoolName : '') };
     init();
 })();

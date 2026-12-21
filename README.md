@@ -1,6 +1,8 @@
 # School Library Manager
 
-A browser-based school library tracker built in a single `index.html` file with HTML, CSS, and JavaScript. It manages books, students, and lending transactions, saves data in browser localStorage, and supports manual Supabase cloud sync.
+A browser-based school library tracker built in a single `index.html` file with HTML, CSS, and JavaScript. Librarians who sign in with the school PIN keep books, copies, loans and reservations in their school's own Supabase database; students see their loans and reserve books through the shared school sign-in. The older Google sign-in keeps its browser-only (localStorage) screens.
+
+Production: **https://library.technikh.com** (see [CNAME](CNAME)).
 
 ## Features
 
@@ -10,8 +12,8 @@ A browser-based school library tracker built in a single `index.html` file with 
 - **Lending:** record borrow and return transactions using autocomplete, manual lookup, or camera scanning. Returns must match the current borrower.
 - **History:** archive transactions with a reason and view their revision history. Books also store revision records.
 - **Reports:** book status chart, monthly transaction counts, and a searchable catalog report.
-- **Settings:** configure Supabase, push/pull records, import/export CSV, add archive reasons, and clear local library records.
-- **Sign-in:** Google sign-in through Firebase Authentication.
+- **Settings:** the school database (with **Import from this browser**), CSV export, archive reasons. With Google sign-in: CSV import/export and clearing local library records.
+- **Sign-in:** librarian school PIN + email (school database), student school sign-in, and Google sign-in through Firebase Authentication.
 
 ## Run locally
 
@@ -23,7 +25,7 @@ python3 -m http.server 8000
 
 Open [localhost:8000](http://localhost:8000). The app loads its libraries from CDNs, so an internet connection is required to load those dependencies and use Google sign-in. Camera scanning requires browser permission and a secure context such as HTTPS or localhost; manual entry is also available.
 
-For deployment, serve the repository as a static site over HTTPS and configure the hosting domain in Firebase Authentication.
+For deployment, serve the repository as a static site over HTTPS (production: `https://library.technikh.com`) and configure that domain in Firebase Authentication.
 
 ## Firebase configuration
 
@@ -38,27 +40,38 @@ The app shows its main interface to any user accepted by Firebase sign-in. Altho
 
 ## School PIN sign-in (librarians and students)
 
-These sit next to the Google sign-in and the admission + phone student login, which are unchanged. They only decide **who is signed in**; books, loans and reservations stay where they are today.
+These sit next to the Google sign-in and the admission + phone student login, which are unchanged.
 
 - **Librarians:** *Librarian: school PIN + email* asks for the school PIN (the same PIN service as Ledger and LevelUp), then the staff email and password on that school's Supabase project. The account needs an active `app_access` row for the school with app `library` and role `librarian` (or `admin`/`super_admin`), or a Ledger `admin`/`super_admin` row. Others are refused and signed out again. [school-connection.js](school-connection.js), [librarian-signin.js](librarian-signin.js).
 - **Students:** *Student sign-in (school PIN)* uses the shared school sign-in at `sso.technikh.com` (app id `librarytracker`), the same as HTML Studio and Slide Studio: school PIN, then class PIN + phone, or the student's own password, plus "Set or change my password". The page then shows the student's name. The same card is in the Student Portal tab. [student-sso.js](student-sso.js), [student-password.js](student-password.js), [library-student-sso.js](library-student-sso.js).
 - Only the school PIN is remembered on the device. Phone numbers, class PINs and passwords are never stored.
-- The sign-in server accepts only the exact site origins in its `ALLOWED_ORIGINS`. Locally, serve the app on `http://localhost:<port>` and run the SSO on `http://localhost:3001`.
+- The sign-in server accepts only the exact site origins in its `ALLOWED_ORIGINS`. In production that must include `https://library.technikh.com` (same site as `sso.technikh.com`, so the student session cookie works). Locally, serve the app on `http://localhost:<port>` and run the SSO on `http://localhost:3001`.
 
-Browser test (stubbed servers): `node test/library_sign_in_browser.cjs` from the repository root, with Playwright installed.
+## School database (librarians and students)
 
-## Optional Supabase sync
+The school's Supabase project is found from the school PIN ([school-connection.js](school-connection.js)); there is no Supabase URL or key to type, and none is stored by this app. The tables and rules are in the backend repository (`expressjs_api_erp_supabase`, migration `013_library_books_loans.sql`): `library_books`, `library_copies`, `library_loans`, `library_reservations`. Row-level security lets only the school's librarians (app `library`, role `librarian`/`admin`/`super_admin`) and Ledger admins read and change them.
 
-See [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md) for the inferred table schema, setup SQL, field descriptions, relationships, and access-control requirements.
+**Librarians** (signed in with *Librarian: school PIN + email*; [library-cloud.js](library-cloud.js)):
+- **Catalog:** one row per physical copy. Add a book with its first copy's accession number, add more copies (➕), edit the book (✏️), archive or restore a copy. Books with the same ISBN are one book: add a copy instead of a second book.
+- **Loans:** issue (📤) and return (📥) from the catalog or **Borrow / Return**. The due date is set by the database: 14 days after issue. Overdue loans are marked in the catalog, the loans list (Transactions tab, with an *Overdue* filter), the Reservations tab and the dashboard. There are no fines.
+- **Reservations:** approve, issue (uses a free copy of that book) or cancel.
+- **Students** come from the school Ledger and are read-only here. An account that is only a Library librarian cannot read the student list (the Ledger's own rule), so it can return books and issue reservations but not issue a loan by student name.
+- **Import from this browser** (Settings, and a banner on the dashboard): shown only when this browser still has `lib_books`, `lib_transactions` or `lib_reservations`. It builds one payload from this browser's data ([library-import.js](library-import.js)), shows a preview from `library_import_local(payload, true)` (new, already imported, students not found), and imports only after **Import now**. Borrow/return transactions are paired into loans; archived transactions are left out; students are matched by admission number. This browser's data is never changed or deleted, and running the import again shows everything as already imported.
 
-1. Create the `books`, `students`, and `transactions` tables using that document.
-2. Implement the identity integration and database policies required for your intended users. The supplied SQL enables row level security without granting client access.
-3. In **Settings → Supabase Connection**, enter the project URL and public anon key, then select **Connect**.
-4. Use **Push to Supabase** to upsert local records or **Pull from Supabase** to replace local library arrays with remote records.
+**Students** (signed in with *Student sign-in (school PIN)*; [library-student-sso.js](library-student-sso.js), [library-student-api.js](library-student-api.js)): **My loans** (overdue, due soon, on time; past loans), **My reservations** (cancel a pending one), and **Reserve a book** with free-copy counts. These call `GET /api/library/catalog`, `/my-loans`, `/my-reservations`, `POST /api/library/reservations` and `POST /api/library/reservations/:id/cancel` on the sign-in server, which always uses the signed-in student.
 
-Firebase sign-in is separate from Supabase authentication in the current code; no Firebase token is sent to Supabase. Never enter a service-role key in the browser app.
+## Tests
 
-Sync is manual. Saved connection details are used to reconnect after sign-in, but reconnecting does not automatically push or pull. Push sends books, then students, then transactions as individual upserts keyed by `id`; it can partially complete on failure. Pull has no pagination or explicit ordering. The Online/Offline badge reports Supabase connection state.
+From the repository root:
+- `node --test test/library_import.test.cjs`: import payload, preview/result text, due-date status.
+- `node test/library_cloud_browser.cjs`: librarian books, copies, loans and reservations, import (preview, confirm, second run all duplicates) and the student pages, against stubbed servers.
+- `node test/library_sign_in_browser.cjs`: librarian and student sign-in, stubbed.
+
+The browser tests need Playwright (`PLAYWRIGHT_MODULE=<path>` to use another install, `PLAYWRIGHT_EXECUTABLE=<path>` for a browser binary, `SUPABASE_JS=<path to dist/umd/supabase.js>` to run offline).
+
+## Still on Firebase and the Render server
+
+Google sign-in (Firebase) and the Render server ([server.js](server.js), `html-library-tracker.onrender.com`) are unchanged. A librarian who signs in with Google uses this browser's data and the server's routes as before, and the old admission + phone student login still goes to the Render server. See the pull request text for the exact list.
 
 ## CSV formats
 
@@ -94,11 +107,11 @@ In the book editor, enter tags with leading hashes, such as `#fiction #class6`. 
 
 ## Storage and behavior notes
 
-- Books, students, transactions, archive reasons, and Supabase connection settings persist in localStorage for the current browser origin. They are not separated by signed-in account, and signing out does not erase them.
-- **Clear Local Data** empties local books, students, and transactions after confirmation. It retains archive reasons and connection settings and does not delete Supabase rows.
+- With Google sign-in, books, students, transactions and archive reasons persist in localStorage for the current browser origin. They are not separated by signed-in account, and signing out does not erase them. School-database data is never copied into localStorage.
+- **Clear Local Data** (Google sign-in only) empties local books, students, and transactions after confirmation. It retains archive reasons and does not delete anything in the school database.
 - Archiving a transaction can automatically make its book available when the current borrower matches that transaction's student.
 - Revision history is written by the client; it is not a tamper-proof database audit log.
-- There is no due-date, overdue, fine, or reservation workflow in the current app.
+- Due dates, overdue marking and reservations are on the school database (see above). There are no fines.
 
 ## Dependencies and files
 
@@ -107,13 +120,14 @@ All runtime dependencies are loaded directly in `index.html`:
 | Library | Version in app | Purpose |
 | --- | --- | --- |
 | Firebase compat SDK | 10.7.1 | Google authentication |
-| Supabase JS | Major version 2 | Database sync |
+| Supabase JS | Major version 2 | Librarian sign-in and the school database |
 | html5-qrcode | 2.3.8 | Camera scanning |
 | Chart.js | 4.4.0 | Reports |
 
 - [index.html](index.html): application UI, styles, and logic.
 - School PIN sign-in: see the section above.
-- [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md): database setup and sync documentation.
+- [library-cloud.js](library-cloud.js), [library-import.js](library-import.js), [library-student-api.js](library-student-api.js): school database screens, import, student library calls.
+- [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md): where the database schema lives now.
 - [LICENSE](LICENSE): GNU Affero General Public License, version 3.
 
-The repository has no automated test suite or build configuration. To check changes manually, sign in, import students, add a book, borrow and return it, inspect reports, and reload to confirm local persistence. Test cloud sync separately against a configured Supabase project.
+There is no build step. See **Tests** above.

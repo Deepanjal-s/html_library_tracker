@@ -1,15 +1,21 @@
 // Student sign-in for Library Tracker through the shared school sign-in (sso.technikh.com),
 // the same flow as HTML Studio and Slide Studio: school PIN, then class PIN or own password.
-// Sign-in only: after it, the page shows who is signed in. Books, loans and reservations stay
-// on their current backend, and the older admission + phone login keeps working unchanged.
+// After it, the student sees their own loans (overdue shown, no fines) and reservations, and can
+// reserve or cancel, all from the school's database through the sign-in server's /api/library routes.
+// The older admission + phone login (Render server) keeps working unchanged.
 import {createStudentSso} from './student-sso.js';
 import {openPasswordDialog} from './student-password.js';
+import {createLibraryApi} from './library-student-api.js';
 
 // No build step, so the sign-in server is chosen from the page address. Locally the SSO runs on
 // localhost:3001; everywhere else it is the shared server.
 const SSO_URL = ['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://localhost:3001' : 'https://sso.technikh.com';
 let sso = null;
-try { sso = createStudentSso({baseUrl: SSO_URL, appId: 'librarytracker'}); } catch (_) { /* sign-in stays unavailable */ }
+let api = null;
+try {
+    sso = createStudentSso({baseUrl: SSO_URL, appId: 'librarytracker'});
+    api = createLibraryApi({baseUrl: SSO_URL, sso});
+} catch (_) { /* sign-in stays unavailable */ }
 
 let session = null; // {student:{name}, school?:{name}, expiresAt, mustSetPassword?} or null
 let busy = false;
@@ -59,8 +65,96 @@ function render() {
 }
 
 function setSession(next) {
+    const changed = Boolean(session) !== Boolean(next);
     session = next || null;
     render();
+    if (!session) { lib = emptyLibrary(); libSeq++; renderLibrary(); }
+    else if (changed || !lib.loans) loadLibrary();
+}
+
+// ---------- My loans, my reservations, reserve ----------
+const {escapeHtml: esc, dueStatus, formatDate} = window.LibraryImport;
+function emptyLibrary() { return {loans: null, reservations: null, catalog: null, error: ''}; }
+let lib = emptyLibrary();
+let libSeq = 0;
+
+function libraryMessage(error) {
+    if (error && error.code === 'LIBRARY_RULE') return error.message; // written for students in the database
+    if (error && error.code === 'APP_NOT_CONFIGURED') return 'The library is not set up for your school yet. Ask the librarian.';
+    return messageFor(error);
+}
+
+async function loadLibrary() {
+    if (!api || !session) return;
+    const seq = ++libSeq;
+    try {
+        const [loans, reservations, catalog] = await Promise.all([api.myLoans(), api.myReservations(), api.catalog()]);
+        if (seq !== libSeq || !session) return;
+        lib = {loans: loans || [], reservations: reservations || [], catalog: catalog || [], error: ''};
+    } catch (e) {
+        if (seq !== libSeq) return;
+        if (e.status === 401) { setSession(null); return; }
+        lib.error = libraryMessage(e);
+    }
+    renderLibrary();
+}
+
+const STATUS_TEXT = {overdue: 'Overdue', 'due-soon': 'Due soon', 'on-time': 'On time'};
+function loanItem(loan) {
+    const state = dueStatus(loan.due_at, loan.returned_at);
+    const when = loan.returned_at ? `Borrowed ${formatDate(loan.issued_at)} · returned ${formatDate(loan.returned_at)}`
+        : `Due ${formatDate(loan.due_at)}${state === 'overdue' ? ' · please return it' : ''}`;
+    return `<div class="student-lib-item ${state}" data-loan-state="${state}"><div><strong>${esc(loan.title)}</strong>
+        ${loan.author ? `<span class="meta"> · ${esc(loan.author)}</span>` : ''}<div class="meta">Copy #${esc(loan.accession_no)} · ${esc(when)}</div></div>
+        ${loan.returned_at ? '' : `<strong>${STATUS_TEXT[state]}</strong>`}</div>`;
+}
+function renderLibrary() {
+    document.querySelectorAll('[data-student-library]').forEach(box => {
+        box.hidden = !session;
+        if (!session) return;
+        box.querySelector('[data-lib-error]').textContent = lib.error || '';
+        const loansBox = box.querySelector('[data-lib-loans]');
+        const resBox = box.querySelector('[data-lib-reservations]');
+        const catBox = box.querySelector('[data-lib-catalog]');
+        if (!lib.loans) {
+            loansBox.innerHTML = `<p class="text-muted text-sm">${lib.error ? '' : 'Loading…'}</p>`;
+            resBox.innerHTML = ''; catBox.innerHTML = '';
+            return;
+        }
+        const open = lib.loans.filter(l => !l.returned_at), past = lib.loans.filter(l => l.returned_at);
+        const count = s => open.filter(l => dueStatus(l.due_at, null) === s).length;
+        loansBox.innerHTML = (open.length
+            ? `<p class="meta text-sm" data-loan-summary>🔴 Overdue: ${count('overdue')} · 🟡 Due soon: ${count('due-soon')} · 🟢 On time: ${count('on-time')}</p>` + open.map(loanItem).join('')
+            : '<p class="text-muted text-sm">You have no library books right now.</p>')
+            + (past.length ? `<details><summary>Past loans (${past.length})</summary>${past.map(loanItem).join('')}</details>` : '');
+        const openRes = new Set(lib.reservations.filter(r => r.status === 'pending' || r.status === 'approved').map(r => r.book_id));
+        resBox.innerHTML = lib.reservations.length ? lib.reservations.slice(0, 50).map(r => `<div class="student-lib-item plain" data-reservation="${esc(r.id)}">
+            <div><strong>${esc(r.title)}</strong><div class="meta">${esc(r.status)} · reserved ${esc(formatDate(r.created_at))}</div></div>
+            ${r.status === 'pending' ? `<button type="button" class="btn btn-outline btn-sm" data-lib-cancel="${esc(r.id)}">Cancel</button>` : ''}</div>`).join('')
+            : '<p class="text-muted text-sm">No reservations yet.</p>';
+        const query = box.querySelector('[data-lib-search]').value.trim().toLowerCase();
+        const books = lib.catalog.filter(b => !query || `${b.title} ${b.author || ''}`.toLowerCase().includes(query));
+        catBox.innerHTML = books.length ? books.slice(0, 30).map(b => `<div class="student-lib-item plain" data-book="${esc(b.id)}">
+            <div><strong>${esc(b.title)}</strong>${b.author ? `<span class="meta"> · ${esc(b.author)}</span>` : ''}
+            <div class="meta">${b.available > 0 ? `${Number(b.available)} of ${Number(b.copies)} free` : 'No copy free right now; reserve to get the next one'}</div></div>
+            ${openRes.has(b.id) ? '<span class="meta">Reserved</span>' : `<button type="button" class="btn btn-primary btn-sm" data-lib-reserve="${esc(b.id)}">📅 Reserve</button>`}</div>`).join('')
+            + (books.length > 30 ? `<p class="text-muted text-sm">${books.length - 30} more: search to narrow the list.</p>` : '')
+            : `<p class="text-muted text-sm">${lib.catalog.length ? 'No books match.' : 'The library has no books yet.'}</p>`;
+    });
+}
+
+async function libraryAction(button, run, done) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+        await run();
+        if (typeof window.toast === 'function') window.toast(done, 'success');
+        await loadLibrary();
+    } catch (e) {
+        if (e.status === 401) { setSession(null); return; }
+        lib.error = libraryMessage(e);
+        renderLibrary();
+    } finally { button.disabled = false; }
 }
 
 function showStudentPage() {
@@ -191,6 +285,13 @@ function init() {
         $('student-pin-forget').hidden = true;
         $('student-pin').focus();
     };
+    document.addEventListener('click', event => {
+        const reserve = event.target.closest('[data-lib-reserve]');
+        if (reserve) libraryAction(reserve, () => api.reserve(reserve.dataset.libReserve), 'Reserved. The librarian will issue it to you.');
+        const cancel = event.target.closest('[data-lib-cancel]');
+        if (cancel) libraryAction(cancel, () => api.cancel(cancel.dataset.libCancel), 'Reservation cancelled.');
+    });
+    document.querySelectorAll('[data-lib-search]').forEach(input => { input.oninput = renderLibrary; });
     render();
     restore();
     // A sign-out in another student app shows up here when the tab regains focus.
