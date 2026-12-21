@@ -72,11 +72,17 @@ function importLocal(payload,dryRun){
  return {...n,dry_run:dryRun,unmatched_students:unmatched};
 }
 const calls=[];
-// Backend migration 014: library_find_students / library_get_students, following its rules. rpcMode switches to
+// Backend migration 014: library_find_students / library_get_students / library_count_students, following its rules. rpcMode switches to
 // "function not there yet" (PGRST202) or "no Library access" (42501); rpcDelay slows chosen searches (stale-answer test).
-let rpcMode='ok';const rpcDelay={},rpcLog=[];
+let rpcMode='ok',countMode='ok';const rpcDelay={},rpcLog=[];
 const studentCols=s=>({id:s.id,admission_number:s.admission_number,name:s.name,class:s.class,section:s.section,roll_number:s.roll_number||null});
 function studentRpc(path,body){
+ if(path==='rpc/library_count_students'){
+  rpcLog.push({fn:'count'});const mode=rpcMode!=='ok'?rpcMode:countMode;
+  if(mode==='missing')throw new PgError('PGRST202','Could not find the function public.library_count_students without parameters in the schema cache',404);
+  if(mode==='denied')throw new PgError('42501','Library access required.',403);
+  return db.students.filter(s=>s.status!=='inactive').length;
+ }
  if(rpcMode==='missing')throw new PgError('PGRST202',`Could not find the function public.${path.slice(4)} in the schema cache`,404);
  if(rpcMode==='denied')throw new PgError('42501','Library access required.',403);
  const [,role]=users[currentUser.email];
@@ -93,7 +99,7 @@ function studentRpc(path,body){
 function rest(method,url,body,headers){
  const path=url.pathname.replace('/rest/v1/','');calls.push(`${method} ${path}`);
  if(path==='rpc/ledger_school_id')return SCHOOL;
- if(path==='rpc/library_find_students'||path==='rpc/library_get_students')return studentRpc(path,body);
+ if(['rpc/library_find_students','rpc/library_get_students','rpc/library_count_students'].includes(path))return studentRpc(path,body);
  if(path==='rpc/library_import_local'){calls.push(`import dry_run=${body.dry_run}`);return importLocal(body.payload,body.dry_run);}
  if(path==='rpc/library_issue_reservation'){
   const r=db.library_reservations.find(x=>x.id===body.p_reservation);const c=db.library_copies.find(x=>x.id===body.p_copy);
@@ -283,6 +289,18 @@ const LOCAL={
   ok(res.status==='issued'&&db.library_loans.some(l=>l.id===res.loan_id&&l.student_id===S2),'Reservation issued: loan made through library_issue_reservation');
   ok(/TEST-021 Wanted Book/.test(await page.textContent('#activeBorrowedBooks')),'Currently borrowed list shows the issued book');
   await nav('students');ok(/TEST-001/.test(await page.textContent('#studentsPageList')),'Students page lists the Ledger students (read only)');
+  // ---- W18: the count comes from library_count_students; "—" when it cannot be counted ----
+  const activeCount=()=>db.students.filter(s=>s.status!=='inactive').length;
+  ok(await page.textContent('#totalStudents')===String(activeCount())&&activeCount()>0,'Students page: "Total Students" shows library_count_students');
+  ok(await page.textContent('#studentCount')===`(${activeCount()})`,'Dashboard: "Students (N)" shows library_count_students');
+  ok(rpcLog.some(r=>r.fn==='count'),'The count is asked through library_count_students');
+  countMode='denied';await page.evaluate(()=>window.LibraryCloud.refresh());
+  ok(await page.textContent('#totalStudents')==='—'&&await page.textContent('#studentCount')==='','Count refused (42501): "Total Students" shows "—" and the dashboard count is blank');
+  ok(await page.locator('#toastContainer .toast.error').filter({hasText:/Library access|schema cache|count/i}).count()===0,'Count refused: no error pop-up for the count');
+  countMode='missing';await page.evaluate(()=>window.LibraryCloud.refresh());
+  ok(await page.textContent('#totalStudents')==='—'&&await page.textContent('#studentCount')==='','Count function missing: "Total Students" shows "—"');
+  countMode='ok';await page.evaluate(()=>window.LibraryCloud.refresh());
+  ok(await page.textContent('#totalStudents')===String(activeCount()),'Count is back after the function answers again');
 
   // ---- W17: students through library_find_students (014), never the students table ----
   const finds=()=>rpcLog.filter(r=>r.fn==='find');
@@ -361,6 +379,7 @@ const LOCAL={
   ok(/Test Student 001 \(@TEST-001\)/.test(tx)&&/Test Student 153 \(@TEST-153\)/.test(tx),'Library-only account: loans show names from library_get_students');
   ok(/Test Student 154 \(@TEST-154\)/.test(tx),'Names on loans include a student who has left (inactive)');
   ok(tx.includes(`Student #${ghost.slice(0,6)}`),'A student the school does not return shows "Student #xxxxxx"');
+  ok(await page.textContent('#studentCount')===`(${activeCount()})`,'Library-only account: the dashboard count is a number');
   gets=rpcLog.length;await page.evaluate(()=>window.LibraryCloud.refresh());
   ok(!rpcLog.slice(gets).some(r=>r.fn==='get'),'Refresh: names come from the session cache, no new library_get_students call');
   await nav('catalog');await page.locator('#catalogBody tr:has-text("Copy #5002") [data-cloud-action="issue"]').click();
@@ -378,6 +397,7 @@ const LOCAL={
   // Migration 014 not applied yet: loans fall back to "Student #", and the issue dialog says what to do.
   rpcMode='missing';await librarianSignIn('librarian@test.local');
   await nav('transactions');ok(/Student #/.test(await page.textContent('#txBody')),'Without migration 014: loans show "Student #xxxxxx"');
+  ok(await page.textContent('#totalStudents')==='—'&&await page.textContent('#studentCount')==='','Without migration 014: the count shows "—" (Students page) and is blank on the dashboard');
   await nav('catalog');await page.locator('#catalogBody tr:has-text("TEST-021") [data-cloud-action="issue"]').first().click();
   ok(/run migration 014/.test(await page.textContent('#cloudBorrowHint')),'Without migration 014: the issue dialog says "ask the admin to run migration 014"');
   await page.click('#borrowModal .modal-close');rpcMode='ok';

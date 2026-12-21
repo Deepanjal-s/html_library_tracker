@@ -4,8 +4,9 @@
    decides what this account may read and change. Google (Firebase) sign-in keeps the older screens unchanged.
    This file keeps its own data and never writes this browser's lib_* data: the old saveData() would copy
    whatever is in state.books into localStorage, so school data is never put there.
-   Students come from the school Ledger through two functions from backend migration 014: library_find_students
-   (search as the librarian types) and library_get_students (names for the student ids on loans and reservations).
+   Students come from the school Ledger through three functions from backend migration 014: library_find_students
+   (search as the librarian types), library_get_students (names for the student ids on loans and reservations) and
+   library_count_students (one number for the dashboard count and "Total Students").
    They work for library-only librarians too, return only id / admission no. / name / class / section / roll no.,
    and nothing reads the students table directly.
    Needs library-import.js, and the page's own state, toast(), setupAutocomplete(), downloadCSV() and Chart. */
@@ -21,7 +22,7 @@
     let active = false, pendingImport = null, loadSeq = 0;
     const data = blank();
     function blank() {
-        return { schoolId: null, userId: null, books: [], copies: [], openLoans: [], pastLoans: [], reservations: [], loaded: false };
+        return { schoolId: null, userId: null, books: [], copies: [], openLoans: [], pastLoans: [], reservations: [], studentTotal: null, loaded: false };
     }
 
     const client = () => (window.LibrarianSignin && window.LibrarianSignin.getClient()) || null;
@@ -53,18 +54,27 @@
         const seq = ++loadSeq;
         if (!data.schoolId) data.schoolId = await q(sb.rpc('ledger_school_id'));
         if (!data.userId) { const { data: u } = await sb.auth.getUser(); data.userId = u && u.user ? u.user.id : null; }
-        const [books, copies, openLoans, pastLoans, reservations] = await Promise.all([
+        const [books, copies, openLoans, pastLoans, reservations, studentTotal] = await Promise.all([
             q(sb.from('library_books').select('id,title,author,isbn,tags,created_at').order('title').limit(5000)),
             q(sb.from('library_copies').select('id,book_id,accession_no,status,created_at').order('accession_no').limit(10000)),
             q(sb.from('library_loans').select(LOAN_COLS).is('returned_at', null).order('due_at').limit(5000)),
             q(sb.from('library_loans').select(LOAN_COLS).not('returned_at', 'is', null).order('returned_at', { ascending: false }).limit(300)),
             q(sb.from('library_reservations').select('id,book_id,student_id,status,loan_id,created_at,updated_at').order('created_at', { ascending: false }).limit(500)),
+            countStudents(sb),
         ]);
         if (seq !== loadSeq) return;
         // Names for the students on these loans and reservations (library_get_students, 50 ids per call).
         await fillLabels([...(openLoans || []), ...(pastLoans || []), ...(reservations || [])].map(x => x.student_id));
         if (seq !== loadSeq) return;
-        Object.assign(data, { books: books || [], copies: copies || [], openLoans: openLoans || [], pastLoans: pastLoans || [], reservations: reservations || [], loaded: true });
+        Object.assign(data, { books: books || [], copies: copies || [], openLoans: openLoans || [], pastLoans: pastLoans || [], reservations: reservations || [], studentTotal, loaded: true });
+    }
+    // Active students of this school (library_count_students, 014). Only a number; null when it cannot be counted
+    // (no Library access 42501, function missing, or any other error), and then the page shows "—" as before.
+    async function countStudents(sb) {
+        try {
+            const n = Number(await q(sb.rpc('library_count_students')));
+            return Number.isFinite(n) && n >= 0 ? n : null;
+        } catch (e) { console.warn('Library cloud: student count:', e && (e.code || e.message)); return null; }
     }
 
     // ---------- Students (backend migration 014) ----------
@@ -202,7 +212,7 @@
         $('statBooks').textContent = all.length;
         $('statBorrowed').textContent = onLoan;
         $('statAvailable').textContent = all.filter(r => r.status === 'available').length;
-        $('studentCount').textContent = '';
+        $('studentCount').textContent = data.studentTotal == null ? '' : `(${data.studentTotal})`;
         const overdue = data.openLoans.filter(l => loanState(l) === 'overdue').length;
         const events = [];
         for (const l of [...data.openLoans, ...data.pastLoans]) {
@@ -334,7 +344,7 @@
     // ---------- Students page ----------
     function renderStudentsPage() {
         const box = $('studentsPageList');
-        $('totalStudents').textContent = '—'; // only searches are possible now, so the total is not known here
+        $('totalStudents').textContent = data.studentTotal == null ? '—' : String(data.studentTotal);
         search(pageSearch, $('studentSearch').value);
         if (pageSearch.status !== 'done') { box.innerHTML = `<p class="text-muted" data-student-note>${esc(searchNote(pageSearch))}</p>`; return; }
         const list = pageSearch.results;
