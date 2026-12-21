@@ -851,6 +851,39 @@
             color: var(--gray-500);
             margin-bottom: 10px;
         }
+        /* School sign-in (librarian PIN + email, student SSO) */
+        .signin-alt-btn { margin-top: 12px; }
+        .signin-panel { margin-top: 14px; text-align: left; }
+        .signin-panel label, .student-dialog label { display: block; font-size: 13px; font-weight: 600; margin: 10px 0 4px; color: var(--gray-700); }
+        .signin-panel input, .student-dialog input:not([type=radio]) { width: 100%; padding: 10px 12px; border: 1px solid var(--gray-300); border-radius: var(--radius-sm); font: inherit; }
+        .signin-row, .student-phone-row { display: flex; gap: 8px; align-items: center; }
+        .signin-row input, .student-phone-row input { flex: 1; }
+        .student-phone-row button { padding: 8px 12px; border: 1px solid var(--gray-300); border-radius: var(--radius-sm); background: white; cursor: pointer; }
+        .signin-submit { width: 100%; margin-top: 14px; justify-content: center; }
+        .signin-link { background: none; border: none; color: var(--primary); cursor: pointer; font: inherit; font-size: 13px; padding: 0; margin-top: 10px; text-decoration: underline; }
+        .signin-error { color: var(--danger); font-size: 13px; min-height: 1.4em; margin-top: 8px; }
+        .signin-school { font-size: 13px; color: var(--gray-600); }
+        .signin-school .signin-link { margin: 0 0 0 8px; }
+        .signin-divider { display: flex; align-items: center; gap: 10px; margin: 22px 0 4px; color: var(--gray-400); font-size: 12px; }
+        .signin-divider::before, .signin-divider::after { content: ""; flex: 1; border-top: 1px solid var(--gray-200); }
+        #studentSsoPage { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #eef2ff 0%, #e0e7ff 100%); padding: 20px; }
+        #studentSsoPage[hidden] { display: none; }
+        .student-sso-status { margin: 8px 0 4px; }
+        .student-sso-label { color: var(--gray-500); font-size: 13px; }
+        .student-sso-name { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+        .student-sso-meta { font-size: 13px; color: var(--gray-600); }
+        .student-sso-note { font-size: 13px; color: var(--gray-500); margin: 12px 0; }
+        .student-sso-status p + .btn, .student-sso-status .btn { margin-top: 8px; }
+        .student-dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; margin: auto; padding: 24px; border: 1px solid var(--gray-200); border-radius: var(--radius); box-shadow: var(--shadow-lg); }
+        .student-dialog::backdrop { background: rgba(15, 23, 42, .55); }
+        .student-dialog h2 { font-size: 20px; margin-bottom: 6px; }
+        .student-help { font-size: 13px; color: var(--gray-500); margin: 4px 0; }
+        .student-method { border: none; margin: 12px 0 0; padding: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+        .student-method legend { font-size: 13px; font-weight: 600; color: var(--gray-700); margin-bottom: 4px; }
+        .student-method label { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin: 0; white-space: nowrap; }
+        .student-method input { width: auto; margin: 0; }
+        .student-dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; }
+        [hidden] { display: none !important; }
     </style>
 </head>
 <body>
@@ -866,6 +899,64 @@
                 Sign in with Google
             </button>
             <p style="margin-top:14px;font-size:12px;color:var(--gray-400);">Only authorized school staff can access.</p>
+
+            <!-- Librarian: school PIN, then email + password (Supabase Auth). Google above is unchanged. -->
+            <button type="button" class="google-btn signin-alt-btn" id="librarianPinBtn">🏫 Librarian: school PIN + email</button>
+            <div id="librarianSignin" class="signin-panel" hidden>
+                <form id="librarianPinForm" novalidate>
+                    <div id="librarianPinStep">
+                        <label for="librarianPin">School PIN</label>
+                        <div class="signin-row">
+                            <input id="librarianPin" type="password" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="64">
+                            <button type="button" class="btn btn-outline btn-sm" id="librarianPinToggle" aria-controls="librarianPin">Show</button>
+                        </div>
+                        <button type="submit" class="btn btn-primary signin-submit" id="librarianPinSubmit">Connect</button>
+                    </div>
+                </form>
+                <form id="librarianEmailForm" novalidate>
+                    <div id="librarianEmailStep" hidden>
+                        <p class="signin-school">School: <strong id="librarianSchoolName" data-school-name></strong>
+                            <button type="button" class="signin-link" id="librarianChangeSchool">Change school</button></p>
+                        <label for="librarianEmail">Email</label>
+                        <input id="librarianEmail" type="email" autocomplete="username">
+                        <label for="librarianPassword">Password</label>
+                        <input id="librarianPassword" type="password" autocomplete="current-password">
+                        <button type="submit" class="btn btn-primary signin-submit" id="librarianSubmit">Sign in</button>
+                    </div>
+                </form>
+                <p id="librarianError" class="signin-error" role="alert"></p>
+                <button type="button" class="signin-link" id="librarianCancel">Back</button>
+            </div>
+
+            <div class="signin-divider"><span>Students</span></div>
+            <button type="button" class="google-btn signin-alt-btn" id="studentSsoOpenBtn">🎓 Student sign-in (school PIN)</button>
+            <p style="margin-top:8px;font-size:12px;color:var(--gray-400);">Class PIN or your own password, the same sign-in as HTML Studio and Slide Studio.</p>
+        </div>
+    </div>
+
+    <!-- ====== STUDENT (school sign-in) PAGE ====== -->
+    <div id="studentSsoPage" hidden>
+        <div class="login-card">
+            <div class="logo-icon">🎓</div>
+            <h1>Library Manager</h1>
+            <p class="sub">Student</p>
+            <div class="student-sso-status" data-student-sso-status>
+                <div data-sso-signed-out>
+                    <p>You are not signed in.</p>
+                    <button type="button" class="btn btn-primary" data-sso-signin>Sign in</button>
+                </div>
+                <div data-sso-signed-in hidden>
+                    <p class="student-sso-label">Signed in as</p>
+                    <p class="student-sso-name" data-sso-name></p>
+                    <p class="student-sso-meta">School: <span data-sso-school data-school-name></span></p>
+                    <p class="student-sso-meta">Signed in until <span data-sso-until></span></p>
+                    <p class="student-sso-meta" data-sso-password hidden>You have no password yet.
+                        <button type="button" class="signin-link" data-sso-set-password>Set a password</button> to sign in without a class PIN.</p>
+                    <p class="student-sso-note">Your library books and reservations are still managed by the librarian.</p>
+                    <button type="button" class="btn btn-outline btn-sm" data-sso-signout>Sign out</button>
+                </div>
+            </div>
+            <button type="button" class="signin-link" id="studentSsoBackBtn">← Back to sign-in options</button>
         </div>
     </div>
 
@@ -1162,6 +1253,24 @@
 <!-- ====== STUDENT PORTAL ====== -->
 <div class="page" id="page-student">
 
+    <div class="card" id="studentSsoCard">
+        <div class="card-title">🎓 School sign-in</div>
+        <div class="student-sso-status" data-student-sso-status>
+            <div data-sso-signed-out>
+                <p class="text-muted">School PIN, then your class PIN or your own password (same as HTML Studio and Slide Studio).</p>
+                <button type="button" class="btn btn-primary" data-sso-signin>Sign in with school PIN</button>
+            </div>
+            <div data-sso-signed-in hidden>
+                <p>Signed in as <strong data-sso-name></strong></p>
+                <p class="text-muted">School: <span data-sso-school data-school-name></span></p>
+                <p class="text-muted">Signed in until <span data-sso-until></span></p>
+                <p class="text-muted" data-sso-password hidden>No password yet.
+                    <button type="button" class="signin-link" data-sso-set-password>Set a password</button></p>
+                <button type="button" class="btn btn-outline btn-sm" data-sso-signout>Sign out</button>
+            </div>
+        </div>
+    </div>
+
     <div class="card" id="studentLoginCard">
         <div class="card-title">🎓 Student Login</div>
         <p class="text-muted">Login using your registered admission number and phone number.</p>
@@ -1329,6 +1438,50 @@
             </div>
         </div>
     </div>
+
+    <!-- Student school sign-in (same fields and ids as HTML Studio #40) -->
+    <dialog id="student-signin-dialog" class="student-dialog" aria-labelledby="student-signin-title">
+        <form id="student-signin-form" novalidate>
+            <h2 id="student-signin-title">Student sign in</h2>
+            <p class="student-help">Sign in with your school. Books and reservations are still handled by the librarian.</p>
+            <label for="student-pin">School PIN</label>
+            <div class="student-phone-row">
+                <input id="student-pin" type="password" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="64" required aria-describedby="student-pin-help">
+                <button type="button" id="student-pin-toggle" aria-controls="student-pin" aria-pressed="false">Show</button>
+            </div>
+            <p id="student-pin-help" class="student-help">Ask your teacher for your school PIN. It is remembered on this device. <button type="button" id="student-pin-forget" class="signin-link" hidden>Forget it</button></p>
+            <fieldset class="student-method">
+                <legend>Sign in with</legend>
+                <label><input type="radio" name="student-method" value="class_pin" checked> Class PIN</label>
+                <label><input type="radio" name="student-method" value="password"> My password</label>
+            </fieldset>
+            <label for="student-admission">Admission number</label>
+            <input id="student-admission" type="text" autocomplete="off" spellcheck="false" required>
+            <div id="student-class-pin-fields">
+                <label for="student-class-pin">Class PIN</label>
+                <input id="student-class-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20" aria-describedby="student-class-pin-help">
+                <p id="student-class-pin-help" class="student-help">6 digits from your teacher. Leave it empty if your school does not use class PINs.</p>
+                <label for="student-phone">Registered phone number</label>
+                <div class="student-phone-row">
+                    <input id="student-phone" type="password" inputmode="tel" autocomplete="off" required>
+                    <button type="button" id="student-phone-toggle" aria-controls="student-phone" aria-pressed="false">Show</button>
+                </div>
+            </div>
+            <div id="student-password-fields" hidden>
+                <label for="student-password">Password</label>
+                <div class="student-phone-row">
+                    <input id="student-password" type="password" autocomplete="off" maxlength="72">
+                    <button type="button" id="student-password-toggle" aria-controls="student-password" aria-pressed="false">Show</button>
+                </div>
+            </div>
+            <p class="student-help"><button type="button" id="student-set-password" class="signin-link">Set or change my password</button></p>
+            <p id="student-signin-error" class="signin-error" role="alert"></p>
+            <div class="student-dialog-actions">
+                <button type="button" class="btn btn-outline" id="student-signin-cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="student-signin-submit">Sign in</button>
+            </div>
+        </form>
+    </dialog>
 
     <!-- Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
@@ -1514,8 +1667,10 @@ if (reservations) state.reservations = JSON.parse(reservations);
         // ========================================================================
         //  AUTH
         // ========================================================================
-        auth.onAuthStateChanged(user => {
-            if (user) {
+        // Opens the librarian app. Called by Firebase (Google) below and by librarian-signin.js
+        // (school PIN + email), whose user is {provider:'supabase', uid, email, displayName}.
+        function enterApp(user) {
+            {
                 state.currentUser = user;
                 document.getElementById('loginPage').style.display = 'none';
                 document.getElementById('app').classList.add('visible');
@@ -1591,10 +1746,22 @@ const savedStudent = JSON.parse(
                 restoreStudentSession();
 
                 toast('👋 Welcome, ' + (user.displayName || 'Librarian') + '!', 'success');
+            }
+        }
+
+        function showLoginPage() {
+            state.currentUser = null;
+            document.getElementById('loginPage').style.display = 'flex';
+            document.getElementById('app').classList.remove('visible');
+        }
+
+        auth.onAuthStateChanged(user => {
+            if (user) {
+                enterApp(user);
             } else {
-                state.currentUser = null;
-                document.getElementById('loginPage').style.display = 'flex';
-                document.getElementById('app').classList.remove('visible');
+                // A librarian signed in with the school PIN + email has no Firebase user; keep them in.
+                if (state.currentUser && state.currentUser.provider === 'supabase') return;
+                showLoginPage();
             }
         });
 
@@ -1603,6 +1770,13 @@ const savedStudent = JSON.parse(
         });
 
         document.getElementById('logoutBtn').addEventListener('click', () => {
+            if (state.currentUser && state.currentUser.provider === 'supabase') {
+                window.LibrarianSignin.signOut().then(() => {
+                    showLoginPage();
+                    toast('Signed out.', 'info');
+                });
+                return;
+            }
             auth.signOut().then(() => {
                 toast('Signed out.', 'info');
             });
@@ -3541,5 +3715,9 @@ async function importBooksCSV() {
         console.log('🏷 Use @ for students, # for tags.');
         console.log('📷 Scan QR codes or enter manually.');
     </script>
+    <!-- School PIN sign-in: librarians (Supabase email + password) and students (sso.technikh.com) -->
+    <script src="school-connection.js"></script>
+    <script src="librarian-signin.js"></script>
+    <script type="module" src="library-student-sso.js"></script>
 </body>
 </html>
