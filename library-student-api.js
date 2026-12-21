@@ -32,6 +32,7 @@ export function createLibraryApi({baseUrl, sso, fetcher = (...args) => fetch(...
         myLoans: () => call('/api/library/my-loans'),
         myReservations: () => call('/api/library/my-reservations'),
         reserve: bookId => call('/api/library/reservations', {method: 'POST', body: {bookId}, csrf: true}),
-        cancel: reservationId => call(`/api/library/reservations/${encodeURIComponent(reservationId)}/cancel`, {method: 'POST', csrf: true}),
+        // The sign-in server accepts only JSON POSTs, so cancel sends an empty JSON body.
+        cancel: reservationId => call(`/api/library/reservations/${encodeURIComponent(reservationId)}/cancel`, {method: 'POST', body: {}, csrf: true}),
     };
 }

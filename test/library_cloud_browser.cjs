@@ -146,6 +146,8 @@ const LOCAL={
     if(url.pathname==='/api/auth/session')return studentSignedIn?json(200,session):json(401,{error:{code:'SIGN_IN_REQUIRED',message:'Sign in.'}});
     if(url.pathname==='/api/auth/logout'){studentSignedIn=false;return route.fulfill({status:204,headers});}
     if(url.pathname==='/api/auth/login'){if(body.classPin!=='123456')return json(401,{error:{code:'STUDENT_REJECTED',message:"Those details didn't work."}});studentSignedIn=true;return json(200,session);}
+    // Like the real server: every POST must be JSON.
+    if(request.method()==='POST'&&!(request.headers()['content-type']||'').startsWith('application/json'))return json(415,{error:{code:'JSON_REQUIRED',message:'Send an application/json request.'}});
     if(url.pathname.startsWith('/api/library/')){
      if(!studentSignedIn)return json(401,{error:{code:'SIGN_IN_REQUIRED',message:'Sign in.'}});
      if(request.method()==='POST'&&request.headers()['x-csrf-token']!=='csrf-1')return json(403,{error:{code:'CSRF_REQUIRED',message:'Refresh.'}});
