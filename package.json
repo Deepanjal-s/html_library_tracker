@@ -1,10 +1,10 @@
 {
   "name": "html_library_tracker",
   "version": "1.0.0",
-  "description": "A browser-based school library tracker built in a single `index.html` file with HTML, CSS, and JavaScript. It manages books, students, and lending transactions, saves data in browser localStorage, and supports manual Supabase cloud sync.",
+  "description": "A browser-based school library tracker built in a single `index.html` file. Librarians signed in with the school PIN keep books, copies, loans and reservations in the school's Supabase database; students see their loans and reservations through the shared school sign-in.",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test test/library_import.test.cjs",
     "start": "node server.js"
   },
   "repository": {

@@ -884,6 +884,28 @@
         .student-method input { width: auto; margin: 0; }
         .student-dialog-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; }
         [hidden] { display: none !important; }
+        /* School library on Supabase (librarians signed in with the school PIN + email) */
+        body.cloud-mode .local-only, body:not(.cloud-mode) .cloud-only { display: none !important; }
+        .cloud-actions { white-space: nowrap; }
+        .cloud-overdue-note { color: var(--danger); font-weight: 600; font-size: 13px; padding: 4px 0 8px; }
+        .import-banner { border-left: 4px solid var(--primary); margin-bottom: 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+        .import-headline { font-weight: 600; margin: 12px 0 8px; }
+        .import-table td[data-count] { text-align: center; font-weight: 600; }
+        .import-subhead { font-size: 13px; margin: 12px 0 6px; }
+        .import-unmatched { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; font-size: 13px; }
+        .import-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+        /* Student: my loans, my reservations, reserve */
+        #studentSsoPage .login-card { max-width: 640px; }
+        .student-lib { text-align: left; margin-top: 16px; }
+        .student-lib h3 { font-size: 16px; margin: 18px 0 8px; }
+        .student-lib-item { padding: 10px 12px; margin-bottom: 8px; border-radius: 8px; border: 1px solid var(--gray-200); border-left-width: 5px; display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap; font-size: 14px; }
+        .student-lib-item.overdue { border-left-color: #dc2626; background: #fee2e2; }
+        .student-lib-item.due-soon { border-left-color: #d97706; background: #fef3c7; }
+        .student-lib-item.on-time { border-left-color: #16a34a; background: #dcfce7; }
+        .student-lib-item.returned, .student-lib-item.plain { border-left-color: var(--gray-300); }
+        .student-lib-item .meta { color: var(--gray-600); font-size: 13px; }
+        .student-lib input[type=search] { width: 100%; padding: 10px 12px; border: 1px solid var(--gray-300); border-radius: var(--radius-sm); font: inherit; margin-bottom: 8px; }
+        .student-lib details summary { cursor: pointer; font-size: 13px; color: var(--gray-600); margin: 6px 0; }
     </style>
 </head>
 <body>
@@ -952,8 +974,17 @@
                     <p class="student-sso-meta">Signed in until <span data-sso-until></span></p>
                     <p class="student-sso-meta" data-sso-password hidden>You have no password yet.
                         <button type="button" class="signin-link" data-sso-set-password>Set a password</button> to sign in without a class PIN.</p>
-                    <p class="student-sso-note">Your library books and reservations are still managed by the librarian.</p>
                     <button type="button" class="btn btn-outline btn-sm" data-sso-signout>Sign out</button>
+                    <div class="student-lib" data-student-library hidden>
+                        <h3>📖 My loans</h3>
+                        <div data-lib-loans><p class="text-muted text-sm">Loading…</p></div>
+                        <h3>📅 My reservations</h3>
+                        <div data-lib-reservations></div>
+                        <h3>📚 Reserve a book</h3>
+                        <input type="search" data-lib-search placeholder="Search by title or author" aria-label="Search books">
+                        <div data-lib-catalog></div>
+                        <p class="signin-error" data-lib-error role="alert"></p>
+                    </div>
                 </div>
             </div>
             <button type="button" class="signin-link" id="studentSsoBackBtn">← Back to sign-in options</button>
@@ -995,6 +1026,10 @@
 
                 <!-- ====== DASHBOARD ====== -->
                 <div class="page active" id="page-dashboard">
+                    <div class="card import-banner cloud-only" id="importBanner" hidden>
+                        <span>📥 This browser still has library data from before the school database.</span>
+                        <button type="button" class="btn btn-primary btn-sm" id="importBannerBtn">Review import</button>
+                    </div>
                     <div class="grid-3" id="statsGrid" style="margin-bottom:20px;">
                         <div class="stat-card"><div class="number" id="statBooks">0</div><div class="label">Total Books</div></div>
                         <div class="stat-card"><div class="number" id="statBorrowed">0</div><div class="label">Borrowed</div></div>
@@ -1034,7 +1069,7 @@
                     <div class="card-title">👥 Students <span class="text-muted text-sm" id="studentCount">(0)</span></div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
                         <input type="text" id="studentQuickSearch" placeholder="Search students by @ or name..." style="flex:1;min-width:160px;" />
-                        <button class="btn btn-primary btn-sm" onclick="importStudentsCSV()">📥 Import CSV</button>
+                        <button class="btn btn-primary btn-sm local-only" onclick="importStudentsCSV()">📥 Import CSV</button>
                     </div>
                     <div style="max-height:180px;overflow-y:auto;" id="studentQuickList">
                         <div class="empty-state text-sm">No students loaded. Import a CSV with columns: admission, name, class</div>
@@ -1062,7 +1097,7 @@
                         </select>
                         <button class="btn btn-primary" onclick="openAddBook()">+ Add Book</button>
                         <button class="btn btn-outline btn-sm" onclick="exportBooksCSV()">⬇ Export CSV</button>
-                        <button class="btn btn-outline btn-sm" onclick="importBooksCSV()">⬆ Import CSV</button>
+                        <button class="btn btn-outline btn-sm local-only" onclick="importBooksCSV()">⬆ Import CSV</button>
                     </div>
                     <div class="table-wrap">
                         <div class="table-scroll">
@@ -1165,33 +1200,30 @@
             <div class="page" id="page-settings">
                 <div class="card">
                     <div class="card-title">⚙️ Settings</div>
-                    <div class="settings-group">
-                        <div class="label">🔌 Supabase Connection</div>
-                        <div class="desc">Connect to Supabase for cloud sync. All data is also stored locally.</div>
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label>Supabase URL</label>
-                                <input type="text" id="supabaseUrl" placeholder="https://your-project.supabase.co" />
-                            </div>
-                            <div class="form-group">
-                                <label>Supabase Anon Key</label>
-                                <input type="text" id="supabaseKey" placeholder="your-anon-key" />
-                            </div>
+                    <div class="settings-group cloud-only" id="cloudSettings">
+                        <div class="label">🏫 School library database</div>
+                        <div class="desc">Books, copies, loans and reservations are saved in the database of <strong id="cloudSchoolName" data-school-name></strong>, found from your school PIN. There is nothing to set up here.</div>
+                        <button type="button" class="btn btn-outline btn-sm" id="cloudRefreshBtn">🔄 Refresh</button>
+                        <div id="importLocalBox" hidden style="margin-top:16px;">
+                            <div class="label">📥 Import from this browser</div>
+                            <div class="desc">This browser still has library data from before the school database (books, loans or reservations). Import copies it into the school database. You see a preview first. This browser's data is not changed or deleted, and running the import again skips everything already imported.</div>
+                            <button type="button" class="btn btn-primary" id="importLocalBtn">📥 Import from this browser</button>
+                            <div id="importPreview" aria-live="polite"></div>
                         </div>
-                        <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                            <button class="btn btn-primary" onclick="connectSupabase()">🔗 Connect</button>
-                            <button class="btn btn-success" onclick="syncToSupabase()">⬆ Push to Supabase</button>
-                            <button class="btn btn-outline" onclick="loadFromSupabase()">⬇ Pull from Supabase</button>
-                            <span id="supabaseStatus" style="margin-left:auto;font-size:13px;color:var(--gray-500);"></span>
-                        </div>
+                    </div>
+                    <div class="settings-group local-only">
+                        <div class="label">🏫 School library database</div>
+                        <div class="desc">To keep books and loans in your school's database, sign out and use <strong>Librarian: school PIN + email</strong>. The school PIN finds the database; there is nothing to type here.</div>
                     </div>
                     <div class="settings-group">
                         <div class="label">📁 Data Management</div>
-                        <div class="desc">Export or import your library data as CSV.</div>
+                        <div class="desc local-only">Export or import your library data as CSV.</div>
+                        <div class="desc cloud-only">Download the school catalog (every copy, with who has it) as CSV.</div>
                         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-                            <button class="btn btn-outline" onclick="exportAllCSV()">📤 Export All CSV</button>
-                            <button class="btn btn-outline" onclick="importAllCSV()">📥 Import All CSV</button>
-                            <button class="btn btn-danger btn-sm" onclick="clearAllData()">🗑 Clear Local Data</button>
+                            <button class="btn btn-outline local-only" onclick="exportAllCSV()">📤 Export All CSV</button>
+                            <button class="btn btn-outline local-only" onclick="importAllCSV()">📥 Import All CSV</button>
+                            <button class="btn btn-danger btn-sm local-only" onclick="clearAllData()">🗑 Clear Local Data</button>
+                            <button class="btn btn-outline cloud-only" onclick="exportBooksCSV()">📤 Export catalog CSV</button>
                         </div>
                     </div>
                     <div class="settings-group">
@@ -1267,6 +1299,16 @@
                 <p class="text-muted" data-sso-password hidden>No password yet.
                     <button type="button" class="signin-link" data-sso-set-password>Set a password</button></p>
                 <button type="button" class="btn btn-outline btn-sm" data-sso-signout>Sign out</button>
+                <div class="student-lib" data-student-library hidden>
+                        <h3>📖 My loans</h3>
+                        <div data-lib-loans><p class="text-muted text-sm">Loading…</p></div>
+                        <h3>📅 My reservations</h3>
+                        <div data-lib-reservations></div>
+                        <h3>📚 Reserve a book</h3>
+                        <input type="search" data-lib-search placeholder="Search by title or author" aria-label="Search books">
+                        <div data-lib-catalog></div>
+                        <p class="signin-error" data-lib-error role="alert"></p>
+                    </div>
             </div>
         </div>
     </div>
@@ -1383,7 +1425,7 @@
                         <option value="return">📥 Return</option>
                     </select>
                 </div>
-                <div class="form-group" id="archiveReasonGroup" style="display:none;">
+                <div class="form-group local-only" id="archiveReasonGroup" style="display:none;">
                     <label>Archive Reason</label>
                     <div class="autocomplete-wrap">
                         <input type="text" id="archiveReason" placeholder="Reason for archiving..." />
@@ -1391,6 +1433,7 @@
                     </div>
                 </div>
             </div>
+            <p class="text-muted text-sm cloud-only" id="cloudBorrowHint"></p>
             <div class="modal-footer">
                 <button class="btn btn-outline" onclick="closeBorrowReturn()">Cancel</button>
                 <button class="btn btn-primary" onclick="submitBorrowReturn()">✅ Submit</button>
@@ -1424,7 +1467,12 @@
                 <label>Tags <span class="text-muted text-sm">(#tag1 #tag2)</span></label>
                 <input type="text" id="bookTags" placeholder="#fiction #science" />
             </div>
-            <div class="form-group">
+            <div class="form-group cloud-only" id="bookAccessionGroup">
+                <label for="bookAccession">Accession no. of the first copy <span style="color:var(--danger);">*</span></label>
+                <input type="text" id="bookAccession" placeholder="e.g. 1024" maxlength="100" />
+                <p class="text-muted text-sm">Each physical copy has its own number. Add more copies later with ➕.</p>
+            </div>
+            <div class="form-group local-only">
                 <label>Status</label>
                 <select id="bookStatus">
                     <option value="available">Available</option>
@@ -1443,7 +1491,7 @@
     <dialog id="student-signin-dialog" class="student-dialog" aria-labelledby="student-signin-title">
         <form id="student-signin-form" novalidate>
             <h2 id="student-signin-title">Student sign in</h2>
-            <p class="student-help">Sign in with your school. Books and reservations are still handled by the librarian.</p>
+            <p class="student-help">Sign in with your school to see your library loans and reserve books.</p>
             <label for="student-pin">School PIN</label>
             <div class="student-phone-row">
                 <input id="student-pin" type="password" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="64" required aria-describedby="student-pin-help">
@@ -1548,8 +1596,6 @@
                 localStorage.setItem('lib_transactions', JSON.stringify(state.transactions));
                 localStorage.setItem('lib_reservations', JSON.stringify(state.reservations));
                 localStorage.setItem('lib_reasons', JSON.stringify(state.archiveReasons));
-                localStorage.setItem('lib_supabase_url', document.getElementById('supabaseUrl').value || '');
-                localStorage.setItem('lib_supabase_key', document.getElementById('supabaseKey').value || '');
             } catch (e) { console.warn('Save error', e); }
         }
 
@@ -1559,94 +1605,23 @@
                 const s = localStorage.getItem('lib_students');
                 const t = localStorage.getItem('lib_transactions');
                 const r = localStorage.getItem('lib_reasons');
-                const url = localStorage.getItem('lib_supabase_url');
-                const key = localStorage.getItem('lib_supabase_key');
                 if (b) state.books = JSON.parse(b);
                 if (s) state.students = JSON.parse(s);
                 if (t) state.transactions = JSON.parse(t);
                 const reservations = localStorage.getItem('lib_reservations');
 if (reservations) state.reservations = JSON.parse(reservations);
                 if (r) state.archiveReasons = JSON.parse(r);
-                if (url) document.getElementById('supabaseUrl').value = url;
-                if (key) document.getElementById('supabaseKey').value = key;
             } catch (e) { console.warn('Load error', e); }
         }
 
         // ========================================================================
-        //  SUPABASE
+        //  SCHOOL DATABASE (Supabase)
         // ========================================================================
-        async function connectSupabase  () {
-            const url = document.getElementById('supabaseUrl').value.trim();
-            const key = document.getElementById('supabaseKey').value.trim();
-            if (!url || !key) { toast('Please enter both Supabase URL and Anon Key.', 'error'); return; }
-            try {
-                const { createClient } = supabase;
-                const client = createClient(url, key);
-                // Test connection
-                const { data, error } = await client.from('books').select('count', { count: 'exact', head: true });
-                if (error) throw error;
-                state.supabaseClient = client;
-                state.supabaseConnected = true;
-                localStorage.setItem('lib_supabase_url', url);
-                localStorage.setItem('lib_supabase_key', key);
-                updateStatusBadge();
-                toast('✅ Connected to Supabase!', 'success');
-                document.getElementById('supabaseStatus').textContent = '✅ Connected';
-            } catch (e) {
-                console.error(e);
-                state.supabaseConnected = false;
-                updateStatusBadge();
-                toast('❌ Failed to connect: ' + e.message, 'error');
-                document.getElementById('supabaseStatus').textContent = '❌ Error';
-            }
-        }
-
-        async function syncToSupabase() {
-            if (!state.supabaseClient) { toast('Please connect to Supabase first.', 'error'); return; }
-            try {
-                const sb = state.supabaseClient;
-                // Upsert books
-                for (const book of state.books) {
-                    const { error } = await sb.from('books').upsert(book, { onConflict: 'id' });
-                    if (error) throw error;
-                }
-                // Upsert students
-                for (const student of state.students) {
-                    const { error } = await sb.from('students').upsert(student, { onConflict: 'id' });
-                    if (error) throw error;
-                }
-                // Upsert transactions
-                for (const tx of state.transactions) {
-                    const { error } = await sb.from('transactions').upsert(tx, { onConflict: 'id' });
-                    if (error) throw error;
-                }
-                toast('✅ Data pushed to Supabase successfully!', 'success');
-            } catch (e) {
-                console.error(e);
-                toast('❌ Push failed: ' + e.message, 'error');
-            }
-        }
-
-        async function loadFromSupabase() {
-            if (!state.supabaseClient) { toast('Please connect to Supabase first.', 'error'); return; }
-            try {
-                const sb = state.supabaseClient;
-                const { data: books, error: e1 } = await sb.from('books').select('*');
-                if (e1) throw e1;
-                const { data: students, error: e2 } = await sb.from('students').select('*');
-                if (e2) throw e2;
-                const { data: transactions, error: e3 } = await sb.from('transactions').select('*');
-                if (e3) throw e3;
-                if (books) state.books = books;
-                if (students) state.students = students;
-                if (transactions) state.transactions = transactions;
-                saveData();
-                renderAll();
-                toast('✅ Data pulled from Supabase!', 'success');
-            } catch (e) {
-                console.error(e);
-                toast('❌ Pull failed: ' + e.message, 'error');
-            }
+        // There is no typed-in Supabase URL or key any more. A librarian who signs in with the school PIN + email
+        // (librarian-signin.js) uses the project found from the PIN, and library-cloud.js reads and writes the
+        // library_* tables there. Google (Firebase) sign-in keeps the older local / server screens below.
+        function isCloudMode() {
+            return Boolean(state.currentUser && state.currentUser.provider === 'supabase' && window.LibraryCloud && window.LibraryCloud.isActive());
         }
 
         // ========================================================================
@@ -1677,12 +1652,9 @@ if (reservations) state.reservations = JSON.parse(reservations);
                 document.getElementById('userNameDisplay').textContent = user.displayName || user.email || 'User';
                 document.getElementById('userAvatar').textContent = (user.displayName || user.email || 'U')[0].toUpperCase();
                 loadData();
-                // Try auto-connect Supabase
-                const url = document.getElementById('supabaseUrl').value.trim();
-                const key = document.getElementById('supabaseKey').value.trim();
-                if (url && key) {
-                    connectSupabase().catch(() => {});
-                }
+                // School PIN + email librarians use the school database; Google librarians keep the older screens.
+                if (user.provider === 'supabase') window.LibraryCloud.enter();
+                else window.LibraryCloud.leave();
                 renderAll();
                 // Restore student session after refresh
 const savedStudent = JSON.parse(
@@ -1750,6 +1722,7 @@ const savedStudent = JSON.parse(
         }
 
         function showLoginPage() {
+            if (window.LibraryCloud) window.LibraryCloud.leave();
             state.currentUser = null;
             document.getElementById('loginPage').style.display = 'flex';
             document.getElementById('app').classList.remove('visible');
@@ -2261,6 +2234,7 @@ async function issueReservedBook(reservationId) {
 }
 
 async function renderAdminReservations() {
+    if (isCloudMode()) return window.LibraryCloud.refresh(); // school database (library-cloud.js)
     const container = document.getElementById('adminReservations');
 
     if (!container) return;
@@ -2341,6 +2315,7 @@ async function renderAdminReservations() {
 
 // Load active borrowed books
 async function renderActiveBorrowedBooks() {
+    if (isCloudMode()) return window.LibraryCloud.renderBorrowed(); // school database (library-cloud.js)
     const container = document.getElementById('activeBorrowedBooks');
     if (!container) return;
 
@@ -2446,6 +2421,7 @@ async function returnBorrowedBook(transactionId) {
     }
 }
 function renderStudentsPage() {
+    if (isCloudMode()) return window.LibraryCloud.renderStudentsPage(); // school database (library-cloud.js)
     const container = document.getElementById('studentsPageList');
     const count = document.getElementById('totalStudents');
     const search = document.getElementById('studentSearch');
@@ -2491,6 +2467,7 @@ function renderStudentsPage() {
     `;
 }
 function renderDashboard() {
+            if (isCloudMode()) return window.LibraryCloud.renderDashboard(); // school database (library-cloud.js)
             const total = state.books.length;
             const borrowed = state.books.filter(b => b.status === 'borrowed').length;
             const available = state.books.filter(b => b.status === 'available').length;
@@ -2520,6 +2497,7 @@ function renderDashboard() {
         }
 
         function renderStudentsQuick() {
+            if (isCloudMode()) return window.LibraryCloud.renderStudentsQuick(); // school database (library-cloud.js)
             const container = document.getElementById('studentQuickList');
             const search = document.getElementById('studentQuickSearch').value.toLowerCase();
             let list = state.students;
@@ -2553,6 +2531,7 @@ function renderDashboard() {
 
         // Load librarian catalog from Supabase
 async function loadAdminCatalog() {
+    if (isCloudMode()) return window.LibraryCloud.refresh(); // school database (library-cloud.js)
     const currentUser = auth.currentUser;
 
     if (!currentUser) return;
@@ -2588,6 +2567,7 @@ async function loadAdminCatalog() {
     }
 }
         function renderCatalog() {
+            if (isCloudMode()) return window.LibraryCloud.renderCatalog(); // school database (library-cloud.js)
             const search = document.getElementById('catalogSearch').value.toLowerCase();
             const filter = document.getElementById('catalogFilter').value;
             const sort = document.getElementById('catalogSort').value;
@@ -2664,6 +2644,7 @@ async function loadAdminCatalog() {
         //  TRANSACTIONS
         // ========================================================================
         function renderTransactions() {
+            if (isCloudMode()) return window.LibraryCloud.renderTransactions(); // school database (library-cloud.js)
             const search = document.getElementById('txSearch').value.toLowerCase();
             const filter = document.getElementById('txFilter').value;
 
@@ -2720,10 +2701,17 @@ async function loadAdminCatalog() {
         let chartMonthly = null;
 
         function renderReports() {
+            // School database (library-cloud.js) or this browser's data; book rows have the same fields.
+            const source = isCloudMode() ? window.LibraryCloud.reportSource() : { books: state.books, transactions: state.transactions };
+            const borrowerOf = b => {
+                if (isCloudMode()) return b.borrower || '';
+                const student = b.borrowedBy ? state.students.find(s => s.id === b.borrowedBy) : null;
+                return student ? `${student.name} (@${student.id})` : '';
+            };
             // Status chart
-            const available = state.books.filter(b => b.status === 'available').length;
-            const borrowed = state.books.filter(b => b.status === 'borrowed').length;
-            const archived = state.books.filter(b => b.status === 'archived').length;
+            const available = source.books.filter(b => b.status === 'available').length;
+            const borrowed = source.books.filter(b => b.status === 'borrowed').length;
+            const archived = source.books.filter(b => b.status === 'archived').length;
 
             const ctx1 = document.getElementById('chartStatus').getContext('2d');
             if (chartStatus) chartStatus.destroy();
@@ -2740,7 +2728,7 @@ async function loadAdminCatalog() {
 
             // Monthly chart
             const months = {};
-            state.transactions.forEach(tx => {
+            source.transactions.forEach(tx => {
                 const d = new Date(tx.createdAt);
                 const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
                 months[key] = (months[key] || 0) + 1;
@@ -2760,7 +2748,7 @@ async function loadAdminCatalog() {
             // Report table
             const search = document.getElementById('reportSearch').value.toLowerCase();
             const filter = document.getElementById('reportFilter').value;
-            let list = state.books.filter(b => {
+            let list = source.books.filter(b => {
                 if (filter !== 'all' && b.status !== filter) return false;
                 if (search) {
                     const match = b.title.toLowerCase().includes(search) ||
@@ -2778,14 +2766,14 @@ async function loadAdminCatalog() {
             tbody.innerHTML = list.map(b => {
                 const statusBadge = b.status === 'available' ? 'badge-available' :
                     b.status === 'borrowed' ? 'badge-borrowed' : 'badge-archived';
-                const tags = (b.tags || []).map(t => `<span class="tag tag-#">#${t}</span>`).join(' ');
-                const student = b.borrowedBy ? state.students.find(s => s.id === b.borrowedBy) : null;
+                const esc = window.LibraryImport.escapeHtml;
+                const tags = (b.tags || []).map(t => `<span class="tag tag-#">#${esc(t)}</span>`).join(' ');
                 return `<tr>
-                            <td><strong>${b.title}</strong></td>
-                            <td>${b.author || '—'}</td>
-                            <td><span class="badge ${statusBadge}">${b.status}</span></td>
+                            <td><strong>${esc(b.title)}</strong></td>
+                            <td>${esc(b.author || '—')}</td>
+                            <td><span class="badge ${statusBadge}">${esc(b.status)}</span></td>
                             <td>${tags || '—'}</td>
-                            <td>${student ? `${student.name} (@${student.id})` : '—'}</td>
+                            <td>${esc(borrowerOf(b) || '—')}</td>
                         </tr>`;
             }).join('');
         }
@@ -2797,6 +2785,7 @@ async function loadAdminCatalog() {
         //  BOOK CRUD
         // ========================================================================
         function openAddBook() {
+            if (isCloudMode()) return window.LibraryCloud.openAddBook(); // school database (library-cloud.js)
             document.getElementById('editBookId').value = '';
             document.getElementById('bookModalTitle').textContent = '📖 Add Book';
             document.getElementById('bookTitle').value = '';
@@ -2808,6 +2797,7 @@ async function loadAdminCatalog() {
         }
 
         function editBook(id) {
+            if (isCloudMode()) return window.LibraryCloud.editBook(id); // school database (library-cloud.js)
             const book = state.books.find(b => b.id === id);
             if (!book) { toast('Book not found.', 'error'); return; }
             document.getElementById('editBookId').value = id;
@@ -2824,6 +2814,7 @@ async function loadAdminCatalog() {
             document.getElementById('bookModal').classList.remove('open');
         }
    async function saveBook() {
+    if (isCloudMode()) return window.LibraryCloud.saveBook(); // school database (library-cloud.js)
     const id = document.getElementById('editBookId').value;
     const title = document.getElementById('bookTitle').value.trim();
     const author = document.getElementById('bookAuthor').value.trim();
@@ -3112,7 +3103,8 @@ function importStudentsCSV() {
             // Vibrate
             if (navigator.vibrate) navigator.vibrate(100);
             // Process the scanned data
-            if (state.scannerMode === 'book') {
+            if (isCloudMode()) { document.getElementById('manualInput').value = decodedText; manualSubmit(); }
+            else if (state.scannerMode === 'book') {
                 // Try to find book by ID or title
                 let book = state.books.find(b => b.id === decodedText || b.isbn === decodedText);
                 if (!book) {
@@ -3164,6 +3156,7 @@ function importStudentsCSV() {
         function manualSubmit() {
             const input = document.getElementById('manualInput').value.trim();
             if (!input) { toast('Please enter a value.', 'error'); return; }
+            if (isCloudMode()) return window.LibraryCloud.scan(state.scannerMode, input); // school database (library-cloud.js)
 
             if (state.scannerMode === 'book') {
                 // Find or create book
@@ -3218,6 +3211,7 @@ function importStudentsCSV() {
         //  BORROW / RETURN
         // ========================================================================
         function openBorrowReturn(bookId = null, studentId = null) {
+            if (isCloudMode()) return window.LibraryCloud.openBorrow(bookId, studentId); // school database (library-cloud.js)
             document.getElementById('borrowModal').classList.add('open');
             document.getElementById('borrowBook').value = '';
             document.getElementById('borrowStudent').value = '';
@@ -3248,6 +3242,7 @@ function importStudentsCSV() {
         }
 
         function submitBorrowReturn() {
+            if (isCloudMode()) return window.LibraryCloud.submitBorrow(); // school database (library-cloud.js)
             const bookInput = document.getElementById('borrowBook').value.trim();
             const studentInput = document.getElementById('borrowStudent').value.trim();
             const type = document.getElementById('borrowType').value;
@@ -3468,6 +3463,7 @@ function importStudentsCSV() {
         //  CSV EXPORT / IMPORT
         // ========================================================================
         function exportBooksCSV() {
+            if (isCloudMode()) return window.LibraryCloud.exportCsv(); // school database (library-cloud.js)
             const headers = ['id', 'title', 'author', 'isbn', 'status', 'tags', 'borrowedBy', 'createdAt'];
             const rows = state.books.map(b =>
                 [b.id, b.title, b.author || '', b.isbn || '', b.status, (b.tags || []).join(';'), b.borrowedBy || '',
@@ -3710,13 +3706,14 @@ async function importBooksCSV() {
 
         console.log('📚 Library Manager loaded.');
         console.log('👤 Use Firebase Auth (Google) to login.');
-        console.log('🔌 Configure Supabase in Settings for cloud sync.');
-        console.log('📖 All data stored locally and syncable to Supabase.');
+        console.log('🏫 Librarian: school PIN + email keeps books and loans in the school database.');
         console.log('🏷 Use @ for students, # for tags.');
         console.log('📷 Scan QR codes or enter manually.');
     </script>
-    <!-- School PIN sign-in: librarians (Supabase email + password) and students (sso.technikh.com) -->
+    <!-- School PIN sign-in: librarians (Supabase email + password, library-cloud.js) and students (sso.technikh.com) -->
     <script src="school-connection.js"></script>
+    <script src="library-import.js"></script>
+    <script src="library-cloud.js"></script>
     <script src="librarian-signin.js"></script>
     <script type="module" src="library-student-sso.js"></script>
 </body>
