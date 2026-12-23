@@ -8,8 +8,10 @@ import {openPasswordDialog} from './student-password.js';
 import {createLibraryApi} from './library-student-api.js';
 
 // No build step, so the sign-in server is chosen from the page address. Locally the SSO runs on
-// localhost:3001; everywhere else it is the shared server.
-const SSO_URL = ['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://localhost:3001' : 'https://sso.technikh.com';
+// localhost:3001. The dev site (library.dev.technikh.com) uses the dev server; every other address uses the live one.
+const SSO_URL = ['localhost', '127.0.0.1'].includes(location.hostname) ? 'http://localhost:3001'
+    : location.hostname.endsWith('.dev.technikh.com') ? 'https://sso.dev.technikh.com'
+    : 'https://sso.technikh.com';
 let sso = null;
 let api = null;
 try {
