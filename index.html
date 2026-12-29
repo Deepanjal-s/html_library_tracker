@@ -906,6 +906,35 @@
         .student-lib-item .meta { color: var(--gray-600); font-size: 13px; }
         .student-lib input[type=search] { width: 100%; padding: 10px 12px; border: 1px solid var(--gray-300); border-radius: var(--radius-sm); font: inherit; margin-bottom: 8px; }
         .student-lib details summary { cursor: pointer; font-size: 13px; color: var(--gray-600); margin: 6px 0; }
+        /* Kits & Materials (library-items.js) */
+        .items-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+        .items-table { margin-top: 10px; }
+        .items-table th { cursor: default; }
+        .items-table td { overflow-wrap: anywhere; min-width: 90px; }
+        .items-table .badge { white-space: nowrap; }
+        .items-table tr:focus { outline: 2px solid var(--primary); }
+        .items-contents { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        .items-actions .btn { margin: 2px 0; white-space: nowrap; }
+        .items-dialog { margin: auto; border: none; color: inherit; }
+        .items-dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+        .items-dialog h3 { overflow-wrap: anywhere; outline: none; }
+        .items-dialog [aria-disabled="true"] { opacity: 0.6; cursor: wait; }
+        .items-dialog .signin-error:empty { min-height: 0; margin: 0; }
+        .items-wide { max-width: 760px; }
+        .items-modes { border: none; margin-bottom: 14px; }
+        .items-modes legend { font-size: 13px; font-weight: 500; color: var(--gray-700); }
+        .items-check { display: flex; gap: 8px; align-items: center; padding: 4px 0; font-size: 14px; font-weight: 400; }
+        .items-check input { width: auto; }
+        .items-preview { background: var(--gray-100); border-radius: var(--radius-sm); padding: 8px 14px; font-weight: 600; font-size: 14px; }
+        @media (max-width: 1000px) {
+            /* Phones and tablets: each row is a small block with its labels, so nothing scrolls sideways. */
+            .items-table thead, .items-table .items-blank { display: none; }
+            .items-table, .items-table tbody, .items-table tr, .items-table td { display: block; }
+            .items-table tr { padding: 10px 0; border-bottom: 1px solid var(--gray-200); }
+            .items-table td { padding: 2px 0; border: none; min-width: 0; }
+            .items-table td[data-label]::before { content: attr(data-label) ": "; color: var(--gray-500); }
+            .items-dialog { width: calc(100vw - 24px); padding: 20px 16px; }
+        }
     </style>
 </head>
 <body>
@@ -1013,6 +1042,7 @@
             <nav class="nav" id="mainNav">
                 <button class="active" data-page="dashboard">📊 Dashboard</button>
                 <button data-page="catalog">📖 Catalog</button>
+                <button data-page="items" class="cloud-only">🧰 Kits &amp; Materials</button>
                 <button data-page="students">👥 Students</button>
                 <button data-page="transactions">🔄 Transactions</button>
                 <button data-page="reservations">📅 Reservations</button>
@@ -1120,6 +1150,9 @@
                     </div>
                 </div>
             </div>
+
+            <!-- ====== KITS & MATERIALS (school database only, drawn by library-items.js) ====== -->
+            <div class="page" id="page-items"></div>
 
             <!-- ====== TRANSACTIONS ====== -->
             <div class="page" id="page-transactions">
@@ -1768,6 +1801,7 @@ const savedStudent = JSON.parse(
                 // Render charts if reports
                 if (page === 'reports') renderReports();
                 if (page === 'catalog') loadAdminCatalog();
+                if (page === 'items') window.LibraryItems.open(); // library-items.js
                 if (page === 'students') renderStudentsPage();
                 if (page === 'transactions') renderTransactions();
                 if (page === 'reservations') {
@@ -3714,6 +3748,7 @@ async function importBooksCSV() {
     <script src="school-connection.js"></script>
     <script src="library-import.js"></script>
     <script src="library-cloud.js"></script>
+    <script src="library-items.js"></script>
     <script src="librarian-signin.js"></script>
     <script type="module" src="library-student-sso.js"></script>
 </body>

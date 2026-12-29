@@ -651,6 +651,7 @@
         active = true;
         Object.assign(data, blank());
         resetStudents();
+        if (window.LibraryItems) window.LibraryItems.enter(); // library-items.js
         document.body.classList.add('cloud-mode');
         setTxOptions(true);
         $('cloudSchoolName').textContent = window.LibrarianSignin.getSchoolName() || 'your school';
@@ -661,6 +662,7 @@
     function leave() {
         active = false;
         loadSeq++;
+        if (window.LibraryItems) window.LibraryItems.leave(); // library-items.js
         Object.assign(data, blank());
         resetStudents();
         pendingImport = null;
@@ -685,7 +687,7 @@
     $('cloudRefreshBtn').onclick = () => refresh().then(() => toast('Refreshed.', 'info'));
 
     window.LibraryCloud = {
-        isActive: () => active, enter, leave, refresh, renderDashboard, renderCatalog, renderTransactions, renderReservations, renderBorrowed,
+        isActive: () => active, enter, leave, refresh, friendly, renderDashboard, renderCatalog, renderTransactions, renderReservations, renderBorrowed,
         renderStudentsPage, renderStudentsQuick, reportSource, openAddBook, editBook, saveBook, openBorrow, submitBorrow, exportCsv, scan,
     };
 })();
