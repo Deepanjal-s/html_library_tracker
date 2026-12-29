@@ -905,6 +905,18 @@
         .import-subhead { font-size: 13px; margin: 12px 0 6px; }
         .import-unmatched { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; font-size: 13px; }
         .import-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+        /* Bulk import (admins) */
+        #bulkImport { scroll-margin-top: 170px; } /* below the fixed top bar */
+        #bulkPreview th + th { text-align: center; }
+        .bulk-stock { font-size: 14px; font-weight: 600; color: var(--gray-700); margin-bottom: 8px; }
+        .bulk-help { font-size: 13px; color: var(--gray-600); }
+        .bulk-help summary { cursor: pointer; }
+        .bulk-help ul { margin: 6px 0 0 18px; }
+        #bulkImport .import-actions + p { margin-top: 6px; }
+        #bulkImport .btn:disabled { opacity: 0.5; cursor: default; }
+        #bulkStatus, #bulkPreview { overflow-wrap: anywhere; }
+        .bulk-list { list-style: none; max-height: 220px; overflow-y: auto; border: 1px solid var(--gray-200); border-radius: var(--radius-sm); padding: 6px 12px; font-size: 13px; }
+        .bulk-list li { padding: 3px 0; }
         /* Student: my loans, my reservations, reserve */
         #studentSsoPage .login-card { max-width: 640px; }
         .student-lib { text-align: left; margin-top: 16px; }
@@ -1109,7 +1121,8 @@
                         </select>
                         <button class="btn btn-primary" onclick="openAddBook()">+ Add Book</button>
                         <button class="btn btn-outline btn-sm" onclick="exportBooksCSV()">⬇ Export CSV</button>
-                        <button class="btn btn-outline btn-sm local-only" onclick="importBooksCSV()">⬆ Import CSV</button>
+                        <button type="button" class="btn btn-outline btn-sm cloud-only" id="bulkOpenBtn" hidden>⬆ Import</button>
+                        <span class="text-muted text-sm local-only">Books are now imported by an admin after "Librarian: school PIN + email".</span>
                     </div>
                     <div class="table-wrap">
                         <div class="table-scroll">
@@ -1223,17 +1236,46 @@
                             <div id="importPreview" aria-live="polite"></div>
                         </div>
                     </div>
+                    <!-- Only for admins of the school library (library_is_admin); see library-cloud.js -->
+                    <section class="settings-group cloud-only" id="bulkImport" aria-labelledby="bulkTitle" hidden>
+                        <h2 class="label" id="bulkTitle">📚 Bulk import</h2>
+                        <div class="desc">Add many books, kits and materials from one CSV file (at most 5000 rows). You see a preview first, and nothing is saved before <strong>Import now</strong>. What is already in the library is not added again or changed.</div>
+                        <p class="bulk-stock">Stock starts at 0. Librarians add the stock later.</p>
+                        <details class="bulk-help">
+                            <summary>Columns of the file</summary>
+                            <ul>
+                                <li><strong>type</strong>: book, kit or material. A file with a <strong>title</strong> column and no type column is a list of books.</li>
+                                <li><strong>name</strong> (or <strong>title</strong>): needed in every row.</li>
+                                <li><strong>author, isbn, tags, unit, class, subject, contents</strong>: may be empty. Put a semicolon between tags: fiction;class6</li>
+                                <li><strong>returnable</strong>: yes or no. Empty means yes.</li>
+                                <li>A stock, quantity or copies column is not used.</li>
+                            </ul>
+                        </details>
+                        <div class="import-actions">
+                            <button type="button" class="btn btn-outline" id="bulkTemplateBtn">⬇ Download template</button>
+                            <button type="button" class="btn btn-primary" id="bulkChooseBtn">📄 Choose CSV file</button>
+                            <input type="file" id="bulkFile" accept=".csv,text/csv" aria-label="CSV file to import" hidden>
+                        </div>
+                        <p class="text-muted text-sm">The template has three example rows. Replace them with your own.</p>
+                        <p class="import-headline" id="bulkStatus" role="status" aria-live="polite"></p>
+                        <div id="bulkPreview"></div>
+                        <div class="import-actions" id="bulkActions" hidden>
+                            <button type="button" class="btn btn-success" id="bulkConfirmBtn">✅ Import now</button>
+                            <button type="button" class="btn btn-outline" id="bulkProblemsBtn">⬇ Download problem rows</button>
+                            <button type="button" class="btn btn-outline" id="bulkCancelBtn">Cancel</button>
+                        </div>
+                    </section>
                     <div class="settings-group local-only">
                         <div class="label">🏫 School library database</div>
                         <div class="desc">To keep books and loans in your school's database, sign out and use <strong>Librarian: school PIN + email</strong>. The school PIN finds the database; there is nothing to type here.</div>
                     </div>
                     <div class="settings-group">
                         <div class="label">📁 Data Management</div>
-                        <div class="desc local-only">Export or import your library data as CSV.</div>
+                        <div class="desc local-only">Export your library data, or import students, as CSV.</div>
                         <div class="desc cloud-only">Download the school catalog (every copy, with who has it) as CSV.</div>
                         <div style="display:flex;gap:10px;flex-wrap:wrap;">
                             <button class="btn btn-outline local-only" onclick="exportAllCSV()">📤 Export All CSV</button>
-                            <button class="btn btn-outline local-only" onclick="importAllCSV()">📥 Import All CSV</button>
+                            <button class="btn btn-outline local-only" onclick="importAllCSV()">📥 Import students CSV</button>
                             <button class="btn btn-danger btn-sm local-only" onclick="clearAllData()">🗑 Clear Local Data</button>
                             <button class="btn btn-outline cloud-only" onclick="exportBooksCSV()">📤 Export catalog CSV</button>
                         </div>
@@ -3522,134 +3564,41 @@ function importStudentsCSV() {
             toast(`Please check line ${errors[0].line} of your CSV file. ${errors[0].message}${more}`, 'warning');
         }
 
-async function importBooksCSV() {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.csv';
-
-    input.onchange = async function(e) {
-        const file = e.target.files[0];
-        if (!file) return;
-
-        const reader = new FileReader();
-
-        reader.onload = async function(ev) {
-            try {
-                const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
-
-                if (!headers.includes('title')) {
-                    toast('CSV must have "title" column.', 'error');
-                    return;
-                }
-
-                const currentUser = auth.currentUser;
-
-                if (!currentUser) {
-                    toast('Please sign in with Google first.', 'error');
-                    return;
-                }
-
-                const token = await currentUser.getIdToken();
-                let count = 0;
-
-                for (const { line, values } of rows) {
-                    const title = values.title;
-
-                    if (!title.trim()) continue;
-
-                    const id = (values.id || '').trim() || 'bk_' + Date.now() + '_' + line;
-
-                    const existing = state.books.find(b => b.id === id);
-
-                    const bookData = {
-                        title,
-                        author: values.author || '',
-                        isbn: (values.isbn || '').trim(),
-                        status: (values.status || '').trim() || 'available',
-                        tags: (values.tags || '').split(';').filter(t => t)
-                    };
-
-                    const response = await fetch(
-                        existing
-                            ? `http://localhost:3000/api/books/${encodeURIComponent(id)}`
-                            : 'http://localhost:3000/api/books',
-                        {
-                            method: existing ? 'PUT' : 'POST',
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'Authorization': 'Bearer ' + token
-                            },
-                            body: JSON.stringify(bookData)
-                        }
-                    );
-
-                    const result = await response.json();
-
-                    if (!response.ok || !result.success) {
-                        throw new Error(result.error || 'Unable to import book: ' + title);
-                    }
-
-                    count++;
-                }
-
-                await loadAdminCatalog();
-                renderAll();
-
-                toast(`Imported ${count} books into Supabase successfully.`, 'success');
-                warnCsvErrors(errors);
-
-            } catch (err) {
-                console.error('CSV import error:', err);
-                toast('CSV import error: ' + err.message, 'error');
-            }
-        };
-
-        reader.readAsText(file);
-    };
-
-    input.click();
-}
-
-
+        // Students only. Books are imported by an admin on the school database (library-cloud.js).
         function importAllCSV() {
-            // Import books, students, transactions - prompt for each
-            importBooksCSV();
-            setTimeout(() => {
-                const input2 = document.createElement('input');
-                input2.type = 'file';
-                input2.accept = '.csv';
-                input2.onchange = function(e) {
-                    const file = e.target.files[0];
-                    if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = function(ev) {
-                        try {
-                            const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
-                            if (!headers.includes('id') || !headers.includes('name')) { toast('Students CSV must have "id" and "name".',
-                                    'error'); return; }
-                            let count = 0;
-                            for (const { values } of rows) {
-                                const id = values.id.trim();
-                                const name = values.name;
-                                if (!id || !name.trim()) continue;
-                                const existing = state.students.find(s => s.id === id);
-                                const student = { id, name, class: values.class || '',
-                                    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-                                if (existing) Object.assign(existing, student);
-                                else state.students.push(student);
-                                count++;
-                            }
-                            saveData();
-                            renderAll();
-                            toast(`✅ Imported ${count} students.`, 'success');
-                            warnCsvErrors(errors);
-                        } catch (err) { toast('❌ Student CSV error: ' + err.message, 'error'); }
-                    };
-                    reader.readAsText(file);
+            const input2 = document.createElement('input');
+            input2.type = 'file';
+            input2.accept = '.csv';
+            input2.onchange = function(e) {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = function(ev) {
+                    try {
+                        const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
+                        if (!headers.includes('id') || !headers.includes('name')) { toast('Students CSV must have "id" and "name".',
+                                'error'); return; }
+                        let count = 0;
+                        for (const { values } of rows) {
+                            const id = values.id.trim();
+                            const name = values.name;
+                            if (!id || !name.trim()) continue;
+                            const existing = state.students.find(s => s.id === id);
+                            const student = { id, name, class: values.class || '',
+                                createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+                            if (existing) Object.assign(existing, student);
+                            else state.students.push(student);
+                            count++;
+                        }
+                        saveData();
+                        renderAll();
+                        toast(`✅ Imported ${count} students.`, 'success');
+                        warnCsvErrors(errors);
+                    } catch (err) { toast('❌ Student CSV error: ' + err.message, 'error'); }
                 };
-                input2.click();
-            }, 500);
-            toast('📥 Please select books CSV first, then students CSV.', 'info');
+                reader.readAsText(file);
+            };
+            input2.click();
         }
 
         // ========================================================================
@@ -3720,6 +3669,7 @@ async function importBooksCSV() {
     <script src="school-connection.js"></script>
     <script src="library-import.js"></script>
     <script src="library-csv.js"></script>
+    <script src="library-catalog-import.js"></script>
     <script src="library-cloud.js"></script>
     <script src="librarian-signin.js"></script>
     <script type="module" src="library-student-sso.js"></script>

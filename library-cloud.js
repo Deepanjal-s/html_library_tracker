@@ -9,10 +9,11 @@
    library_count_students (one number for the dashboard count and "Total Students").
    They work for library-only librarians too, return only id / admission no. / name / class / section / roll no.,
    and nothing reads the students table directly.
-   Needs library-import.js, library-csv.js (through downloadCSV()), and the page's own state, toast(), setupAutocomplete(), downloadCSV() and Chart. */
+   Needs library-import.js, library-csv.js, library-catalog-import.js, and the page's own state, toast(),
+   setupAutocomplete(), downloadCSV() and Chart. */
 (function () {
     'use strict';
-    const L = window.LibraryImport;
+    const L = window.LibraryImport, B = window.LibraryCatalogImport;
     const esc = L.escapeHtml;
     const $ = id => document.getElementById(id);
     const LOAN_COLS = 'id,copy_id,student_id,issued_at,due_at,returned_at,issued_by';
@@ -675,6 +676,96 @@
     }
     function closeImport() { pendingImport = null; $('importPreview').innerHTML = ''; }
 
+    // ---------- Bulk import of books, kits and materials (admins, backend migration 016) ----------
+    // library-catalog-import.js reads the file; library_import_catalog finds the duplicates and saves. bulk is the
+    // file that was checked: {built, problems, sent}. bulkSeq changes when it is forgotten, so a late answer is ignored.
+    let bulk = null, bulkSeq = 0;
+    async function askBulkAdmin() {
+        const sid = session;
+        let admin = false;
+        try { admin = (await q(client().rpc('library_is_admin'))) === true; }
+        catch (e) { console.warn('Library cloud: admin check:', e && (e.code || e.message)); }
+        if (active && sid === session) showBulk(admin);
+    }
+    function showBulk(on) { $('bulkImport').hidden = !on; $('bulkOpenBtn').hidden = !on; }
+    function resetBulk(status = '') {
+        bulk = null; bulkSeq++;
+        $('bulkPreview').innerHTML = '';
+        $('bulkActions').hidden = true;
+        setBulkBusy(false);
+        $('bulkStatus').textContent = status;
+    }
+    function setBulkBusy(on) { for (const id of ['bulkConfirmBtn', 'bulkCancelBtn', 'bulkChooseBtn']) $(id).disabled = on; }
+    function bulkError(error) {
+        if (error && error.code === 'PGRST202') return 'Bulk import is not set up on the school database yet. Ask the admin to run migration 016.';
+        if (error && error.code === '42501') return 'Only an admin of the school library can import.';
+        if (error && error.code === '57014') return 'The school database took too long, so nothing was saved. Split the file into smaller ones.';
+        return friendly(error);
+    }
+    const runBulk = (rows, dryRun) => q(client().rpc('library_import_catalog', { payload: { rows }, dry_run: dryRun }));
+
+    async function previewBulk() {
+        const file = $('bulkFile').files[0];
+        if (!file) return;
+        resetBulk('Checking the file…');
+        const seq = bulkSeq;
+        try {
+            const text = await file.text();
+            $('bulkFile').value = ''; // so the same file can be chosen again after it was corrected
+            const built = B.buildPayload(window.LibraryCsv.parse(text));
+            if (built.error) { if (seq === bulkSeq) resetBulk(built.error); return; }
+            const result = built.rows.length ? await runBulk(built.rows, true) : {};
+            if (seq !== bulkSeq) return;
+            bulk = { built, problems: B.allProblems(built, result), sent: false };
+            renderBulk(result, false);
+        } catch (e) { if (seq === bulkSeq) resetBulk(e && e.name === 'NotReadableError' ? 'This file cannot be read. Choose it again.' : bulkError(e)); }
+    }
+    async function confirmBulk() {
+        if (!bulk || bulk.sent) return;
+        const seq = bulkSeq;
+        bulk.sent = true;
+        setBulkBusy(true);
+        $('bulkStatus').textContent = 'Importing…';
+        try {
+            const result = await runBulk(bulk.built.rows, false);
+            if (seq !== bulkSeq) return;
+            bulk.problems = B.allProblems(bulk.built, result);
+            setBulkBusy(false);
+            renderBulk(result, true);
+            $('bulkCancelBtn').focus();
+            await refresh();
+        } catch (e) {
+            if (seq !== bulkSeq) return;
+            bulk.sent = false;
+            setBulkBusy(false);
+            // Without an error code the answer was lost, and the rows may be saved. Sending them again is safe: they are then duplicates.
+            $('bulkStatus').textContent = `The import did not finish. ${bulkError(e)}${e && e.code ? '' : ' Then press "Import now" again: nothing is added twice.'}`;
+            $('bulkConfirmBtn').focus();
+        }
+    }
+    function renderBulk(result, done) {
+        const n = key => Number(result[key]) || 0;
+        const kinds = [['books', 'Books'], ['kits', 'Kits'], ['materials', 'Materials']];
+        const fresh = kinds.reduce((sum, [k]) => sum + n(k + '_new'), 0), known = kinds.reduce((sum, [k]) => sum + n(k + '_existing'), 0);
+        const { list, total } = bulk.problems, duplicates = result.duplicates || [];
+        const counts = `${fresh} new, ${known} already there, ${total} problem row${total === 1 ? '' : 's'}.`;
+        $('bulkStatus').textContent = done ? `Import finished: ${counts}${fresh ? ' Everything new is out of stock until a librarian adds the stock.' : ''}`
+            : fresh ? `Preview: nothing has been saved yet. ${counts}` : `Nothing new to import: ${counts}`;
+        const more = (shown, all) => all > shown ? `<li class="text-muted">and ${all - shown} more</li>` : '';
+        const section = (id, title, items, all) => all ? `<h3 class="import-subhead" id="${id}Title">${title} (${all})</h3>
+            <ul class="bulk-list" id="${id}" tabindex="0" aria-labelledby="${id}Title">${items.join('')}${more(items.length, all)}</ul>` : '';
+        const { unused } = bulk.built;
+        $('bulkPreview').innerHTML = `<table class="import-table"><thead><tr><th scope="col">What</th><th scope="col">${done ? 'Added' : 'New'}</th><th scope="col">Already there</th></tr></thead><tbody>
+            ${kinds.map(([k, label]) => `<tr><td>${label}</td><td data-count="new">${n(k + '_new')}</td><td data-count="existing">${n(k + '_existing')}</td></tr>`).join('')}</tbody></table>
+            ${unused.length ? `<p class="text-muted text-sm" id="bulkUnused">Columns that are not used: ${esc(unused.join(', '))}.</p>` : ''}
+            ${section('bulkDuplicates', 'Already there, not added again', duplicates.map(d => `<li><strong>line ${esc(d.row)}</strong>: ${d.where === 'file' ? `same as line ${esc(d.same_as_row)}` : 'already in the library'} <span class="text-muted">(${esc(d.type)}: ${esc(d.name)})</span></li>`), known)}
+            ${section('bulkProblems', 'Problem rows, not imported', list.map(p => `<li><strong>line ${esc(p.line)}</strong>: ${esc(p.message)}</li>`), total)}`;
+        $('bulkConfirmBtn').hidden = done || !fresh;
+        $('bulkProblemsBtn').hidden = !list.length;
+        $('bulkCancelBtn').textContent = done || !fresh ? 'Close' : 'Cancel';
+        $('bulkActions').hidden = false;
+    }
+
     // ---------- Mode ----------
     function renderAllCloud() {
         renderDashboard(); renderCatalog(); renderTransactions(); renderReservations(); renderBorrowed(); renderStudentsPage();
@@ -697,6 +788,9 @@
         $('cloudSchoolName').textContent = window.LibrarianSignin.getSchoolName() || 'your school';
         closeImport();
         refreshImportVisibility();
+        showBulk(false);
+        resetBulk();
+        askBulkAdmin();
         return refresh();
     }
     function leave() {
@@ -705,6 +799,8 @@
         Object.assign(data, blank());
         resetStudents();
         pendingImport = null;
+        showBulk(false);
+        resetBulk();
         document.body.classList.remove('cloud-mode');
         setTxOptions(false);
         setCatalogOptions(false);
@@ -724,6 +820,17 @@
     });
     $('importLocalBtn').onclick = previewImport;
     $('importBannerBtn').onclick = () => { document.querySelector('#mainNav button[data-page="settings"]').click(); previewImport(); };
+    $('bulkOpenBtn').onclick = () => {
+        document.querySelector('#mainNav button[data-page="settings"]').click();
+        $('bulkImport').scrollIntoView();
+        $('bulkChooseBtn').focus({ preventScroll: true });
+    };
+    $('bulkTemplateBtn').onclick = () => downloadCSV(B.templateRows(), 'library_import_template.csv');
+    $('bulkChooseBtn').onclick = () => $('bulkFile').click();
+    $('bulkFile').onchange = previewBulk;
+    $('bulkConfirmBtn').onclick = confirmBulk;
+    $('bulkProblemsBtn').onclick = () => downloadCSV(B.problemRows(bulk.built, bulk.problems.list), 'library_import_problems.csv');
+    $('bulkCancelBtn').onclick = () => { resetBulk(); $('bulkChooseBtn').focus(); };
     $('cloudRefreshBtn').onclick = () => refresh().then(() => toast('Refreshed.', 'info'));
 
     window.LibraryCloud = {
