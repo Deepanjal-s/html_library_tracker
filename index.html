@@ -887,6 +887,17 @@
         /* School library on Supabase (librarians signed in with the school PIN + email) */
         body.cloud-mode .local-only, body:not(.cloud-mode) .cloud-only { display: none !important; }
         .cloud-actions { white-space: nowrap; }
+        .badge-out { background: var(--gray-700); color: white; white-space: nowrap; }
+        .cloud-stock-note { font-size: 13px; color: var(--gray-500); margin: -10px 0 20px; text-align: center; }
+        @media (max-width: 600px) {
+            /* Phones: each catalog row is a small block, so the status and buttons are seen without scrolling sideways. */
+            body.cloud-mode #page-catalog thead, body.cloud-mode #page-catalog .cloud-blank { display: none; }
+            body.cloud-mode #page-catalog table, body.cloud-mode #page-catalog tbody,
+            body.cloud-mode #page-catalog tr, body.cloud-mode #page-catalog td { display: block; }
+            body.cloud-mode #page-catalog tr { padding: 10px 0; border-bottom: 1px solid var(--gray-200); }
+            body.cloud-mode #page-catalog td { padding: 3px 0; border: none; overflow-wrap: anywhere; }
+            body.cloud-mode #page-catalog .cloud-actions { white-space: normal; }
+        }
         .cloud-overdue-note { color: var(--danger); font-weight: 600; font-size: 13px; padding: 4px 0 8px; }
         .import-banner { border-left: 4px solid var(--primary); margin-bottom: 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
         .import-headline { font-weight: 600; margin: 12px 0 8px; }
@@ -1035,6 +1046,7 @@
                         <div class="stat-card"><div class="number" id="statBorrowed">0</div><div class="label">Borrowed</div></div>
                         <div class="stat-card"><div class="number" id="statAvailable">0</div><div class="label">Available</div></div>
                     </div>
+                    <p class="cloud-stock-note cloud-only" id="outOfStockNote" hidden></p>
 
                     <div class="grid-2">
                         <div class="card">
