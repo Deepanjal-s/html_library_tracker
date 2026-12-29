@@ -16,8 +16,8 @@
     const esc = L.escapeHtml;
     const $ = id => document.getElementById(id);
     const LOAN_COLS = 'id,copy_id,student_id,issued_at,due_at,returned_at,issued_by';
-    const STATUS_LABEL = { available: 'available', borrowed: 'on loan', overdue: 'overdue', archived: 'archived', none: 'no copies' };
-    const BADGE = { available: 'badge-available', borrowed: 'badge-borrowed', overdue: 'badge-archived', archived: 'badge-archived', none: 'badge-archived' };
+    const STATUS_LABEL = { available: 'available', borrowed: 'on loan', overdue: 'overdue', archived: 'archived', none: 'Out of stock' };
+    const BADGE = { available: 'badge-available', borrowed: 'badge-borrowed', overdue: 'badge-archived', archived: 'badge-archived', none: 'badge-out' };
 
     let active = false, pendingImport = null, loadSeq = 0;
     const data = blank();
@@ -30,6 +30,17 @@
         const { data: rows, error } = await request;
         if (error) throw error;
         return rows;
+    }
+    // Supabase gives at most 1,000 rows per request, so a long list is read page by page. A missing page of copies
+    // would make their books look out of stock. The order must be the same every time: end it with a unique column.
+    const PAGE_ROWS = 1000;
+    async function qAll(build) {
+        const all = [];
+        for (;;) {
+            const page = (await q(build().range(all.length, all.length + PAGE_ROWS - 1))) || [];
+            all.push(...page);
+            if (page.length < PAGE_ROWS) return all;
+        }
     }
     function friendly(error) {
         const code = error && error.code, msg = String((error && error.message) || '');
@@ -55,9 +66,9 @@
         if (!data.schoolId) data.schoolId = await q(sb.rpc('ledger_school_id'));
         if (!data.userId) { const { data: u } = await sb.auth.getUser(); data.userId = u && u.user ? u.user.id : null; }
         const [books, copies, openLoans, pastLoans, reservations, studentTotal] = await Promise.all([
-            q(sb.from('library_books').select('id,title,author,isbn,tags,created_at').order('title').limit(5000)),
-            q(sb.from('library_copies').select('id,book_id,accession_no,status,created_at').order('accession_no').limit(10000)),
-            q(sb.from('library_loans').select(LOAN_COLS).is('returned_at', null).order('due_at').limit(5000)),
+            qAll(() => sb.from('library_books').select('id,title,author,isbn,tags,created_at').order('title').order('id')),
+            qAll(() => sb.from('library_copies').select('id,book_id,accession_no,status,created_at').order('accession_no').order('id')),
+            qAll(() => sb.from('library_loans').select(LOAN_COLS).is('returned_at', null).order('due_at').order('id')),
             q(sb.from('library_loans').select(LOAN_COLS).not('returned_at', 'is', null).order('returned_at', { ascending: false }).limit(300)),
             q(sb.from('library_reservations').select('id,book_id,student_id,status,loan_id,created_at,updated_at').order('created_at', { ascending: false }).limit(500)),
             countStudents(sb),
@@ -179,15 +190,21 @@
         return loanState(loan) === 'overdue' ? 'overdue' : 'borrowed';
     }
     function freeCopies(bookId) { return data.copies.filter(c => c.book_id === bookId && c.status !== 'archived' && !openLoanOf(c.id)); }
+    // Books with no active copy: none at all, or only archived ones. A copy on loan still counts as stock.
+    function outOfStockIds() {
+        const stocked = new Set(data.copies.filter(c => c.status !== 'archived').map(c => c.book_id));
+        return new Set(data.books.filter(b => !stocked.has(b.id)).map(b => b.id));
+    }
     // One row per physical copy (like one local book record), plus books that have no copy yet.
     function rows() {
+        const withCopy = new Set(data.copies.map(c => c.book_id));
         const out = data.copies.map(c => {
             const book = bookOf(c.book_id) || { title: '(unknown book)', tags: [] };
             const loan = openLoanOf(c.id);
             return { copyId: c.id, bookId: c.book_id, accession: c.accession_no, title: book.title, author: book.author || '', isbn: book.isbn || '',
                 tags: book.tags || [], status: copyStatus(c), loan, createdAt: c.created_at };
         });
-        for (const b of data.books) if (!data.copies.some(c => c.book_id === b.id)) {
+        for (const b of data.books) if (!withCopy.has(b.id)) {
             out.push({ copyId: null, bookId: b.id, accession: '', title: b.title, author: b.author || '', isbn: b.isbn || '', tags: b.tags || [], status: 'none', loan: null, createdAt: b.created_at });
         }
         return out;
@@ -212,6 +229,9 @@
         $('statBooks').textContent = all.length;
         $('statBorrowed').textContent = onLoan;
         $('statAvailable').textContent = all.filter(r => r.status === 'available').length;
+        const out = outOfStockIds().size;
+        $('outOfStockNote').hidden = !out;
+        $('outOfStockNote').textContent = out ? `${out} book title${out === 1 ? ' is' : 's are'} out of stock` : '';
         $('studentCount').textContent = data.studentTotal == null ? '' : `(${data.studentTotal})`;
         const overdue = data.openLoans.filter(l => loanState(l) === 'overdue').length;
         const events = [];
@@ -242,8 +262,9 @@
     // ---------- Catalog ----------
     function renderCatalog() {
         const search = $('catalogSearch').value.toLowerCase(), filter = $('catalogFilter').value, sort = $('catalogSort').value;
+        const out = outOfStockIds();
         let list = rows().filter(r => {
-            const status = r.status === 'overdue' ? 'borrowed' : r.status;
+            const status = out.has(r.bookId) && filter === 'none' ? 'none' : r.status === 'overdue' ? 'borrowed' : r.status;
             if (filter !== 'all' && status !== filter) return false;
             if (!search) return true;
             const who = r.loan ? studentLabel(r.loan.student_id) : '';
@@ -251,24 +272,44 @@
         });
         const key = r => sort === 'createdAt' ? new Date(r.createdAt || 0).getTime() : String(r[sort] || '').toLowerCase();
         list.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : String(a.accession).localeCompare(String(b.accession), undefined, { numeric: true })));
+        // A book with only archived copies keeps one row per copy. The first row shown says "Out of stock" for the
+        // whole book, and the "Out of stock" filter shows only that row, so each title is there once.
+        const lead = new Map();
+        for (const r of list) if (out.has(r.bookId) && !lead.has(r.bookId)) lead.set(r.bookId, r);
+        const isLead = r => lead.get(r.bookId) === r;
+        if (filter === 'none') list = list.filter(isLead);
         const body = $('catalogBody');
         if (!data.loaded) { body.innerHTML = '<tr><td colspan="6" class="text-center text-muted">Loading the school library…</td></tr>'; return; }
         if (!list.length) { body.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No books found.</td></tr>'; return; }
         body.innerHTML = list.map(r => {
             const tags = r.tags.map(t => `<span class="tag tag-#">#${esc(t)}</span>`).join(' ');
             const who = r.loan ? `${esc(studentLabel(r.loan.student_id))}<br><span class="text-muted text-sm">due ${esc(L.formatDate(r.loan.due_at))}</span>` : '—';
-            const actions = [btn('edit-book', r.bookId, '✏️', 'btn-outline', 'Edit book'), btn('add-copy', r.bookId, '➕', 'btn-outline', 'Add a copy')];
+            const edit = btn('edit-book', r.bookId, '✏️', 'btn-outline', 'Edit book');
+            const actions = isLead(r) ? [btn('add-copy', r.bookId, '+ Add copy', 'btn-primary'), edit] : [edit, btn('add-copy', r.bookId, '➕', 'btn-outline', 'Add a copy')];
+            let status = badge(r.status);
+            if (isLead(r) && r.copyId) {
+                const n = data.copies.filter(c => c.book_id === r.bookId).length;
+                status = `${badge('none')} ${status}${n > 1 ? `<br><span class="text-muted text-sm">All ${n} copies are archived</span>` : ''}`;
+            }
+            const blank = empty => empty ? ' class="cloud-blank"' : ''; // left out on phones
             if (r.status === 'available') actions.push(btn('issue', r.copyId, '📤', 'btn-primary', 'Issue'), btn('archive-copy', r.copyId, '📦', 'btn-danger', 'Archive copy'));
             if (r.status === 'borrowed' || r.status === 'overdue') actions.push(btn('return', r.loan.id, '📥', 'btn-warning', 'Return'));
             if (r.status === 'archived') actions.push(btn('restore-copy', r.copyId, '♻️', 'btn-outline', 'Restore copy'));
             return `<tr data-copy="${esc(r.copyId || '')}">
                 <td><strong>${esc(r.title)}</strong>${r.accession ? `<br><span class="text-muted text-sm">Copy #${esc(r.accession)}</span>` : ''}${r.isbn ? `<br><span class="text-muted text-sm">ISBN: ${esc(r.isbn)}</span>` : ''}</td>
-                <td>${esc(r.author || '—')}</td>
-                <td>${badge(r.status)}</td>
-                <td>${tags || '—'}</td>
-                <td>${who}</td>
+                <td${blank(!r.author)}>${esc(r.author || '—')}</td>
+                <td>${status}</td>
+                <td${blank(!tags)}>${tags || '—'}</td>
+                <td${blank(!r.loan)}>${who}</td>
                 <td class="cloud-actions">${actions.join(' ')}</td></tr>`;
         }).join('');
+    }
+
+    // The "Out of stock" filter is only there in the school-database mode.
+    function setCatalogOptions(cloud) {
+        const select = $('catalogFilter'), option = select.querySelector('option[value="none"]');
+        if (cloud && !option) select.add(new Option(STATUS_LABEL.none, 'none'));
+        else if (!cloud && option) option.remove(); // if it was chosen, the browser goes back to "All"
     }
 
     // ---------- Loans (Transactions page) ----------
@@ -652,6 +693,7 @@
         resetStudents();
         document.body.classList.add('cloud-mode');
         setTxOptions(true);
+        setCatalogOptions(true);
         $('cloudSchoolName').textContent = window.LibrarianSignin.getSchoolName() || 'your school';
         closeImport();
         refreshImportVisibility();
@@ -665,6 +707,7 @@
         pendingImport = null;
         document.body.classList.remove('cloud-mode');
         setTxOptions(false);
+        setCatalogOptions(false);
         state.supabaseConnected = false;
     }
 

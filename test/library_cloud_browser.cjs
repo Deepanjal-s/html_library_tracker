@@ -110,14 +110,15 @@ function rest(method,url,body,headers){
  if(!(path in db))throw new PgError('42P01','relation does not exist',404);
  // Row-level security: a Library-only account cannot read students (the Ledger's students policy).
  const visible=()=>path==='students'&&users[currentUser.email][0]!=='ledger'?[]:db[path];
- const filters=[...url.searchParams].filter(([k])=>!['select','order','limit','columns'].includes(k));
+ const filters=[...url.searchParams].filter(([k])=>!['select','order','limit','offset','columns'].includes(k));
  const match=row=>filters.every(([k,v])=>{const x=row[k];
   if(v==='is.null')return x==null;if(v==='not.is.null')return x!=null;if(v.startsWith('eq.'))return String(x)===v.slice(3);
   if(v.startsWith('in.('))return v.slice(4,-1).split(',').includes(String(x));throw new Error('filter '+k+'='+v);});
  if(method==='GET'){
   let rows=visible().filter(match);const order=url.searchParams.get('order');
   if(order){const [col,dir]=order.split('.');rows=[...rows].sort((a,b)=>(String(a[col]??'')<String(b[col]??'')?-1:String(a[col]??'')>String(b[col]??'')?1:0)*(dir==='desc'?-1:1));}
-  return rows.slice(0,Number(url.searchParams.get('limit')||1e9));
+  // Like Supabase: at most 1,000 rows per request, whatever limit was asked for.
+  const from=Number(url.searchParams.get('offset')||0);return rows.slice(from,from+Math.min(1000,Number(url.searchParams.get('limit')||1000)));
  }
  if(method==='POST')return (Array.isArray(body)?body:[body]).map(r=>insertRow(path,r));
  if(method==='PATCH'){const rows=db[path].filter(match);rows.forEach(r=>Object.assign(r,body,{updated_at:iso(Date.now())}));return rows;}
@@ -224,6 +225,8 @@ const LOCAL={
   await page.evaluate(local=>{for(const [k,v] of Object.entries(local))localStorage.setItem(k,JSON.stringify(v));},LOCAL);
   const snapshot=()=>page.evaluate(()=>JSON.stringify(Object.keys(localStorage).filter(k=>k.startsWith('lib_')).sort().map(k=>[k,localStorage.getItem(k)])));
   const before=await snapshot();
+  const localFilter=await page.innerHTML('#catalogFilter');
+  ok(!/Out of stock/.test(localFilter),'Older mode: the catalog filter has no "Out of stock"');
   await page.reload();await page.waitForFunction(()=>document.getElementById('librarianPinBtn').onclick);
 
   // ---- Librarian (Ledger admin: can see students) ----
@@ -363,8 +366,59 @@ const LOCAL={
   ok(calls.filter(c=>c==='import dry_run=false').length===1,'Only one real import call');
   await nav('catalog');ok(/TEST-001 Atlas/.test(await page.textContent('#catalogBody')),'Imported books appear in the catalog');
 
+  // ---- Out of stock: no copies, or only archived ones; never a book that is only on loan ----
+  const stats=async()=>[await page.textContent('#statBooks'),await page.textContent('#statBorrowed'),await page.textContent('#statAvailable')].join();
+  const rowsOf=title=>page.locator('#catalogBody tr',{hasText:title}),stock=page.locator('#catalogBody .badge-out');
+  ok(await stock.count()===0&&await page.locator('#outOfStockNote').isHidden(),'Every book has an active copy: no "Out of stock" badge and no dashboard line');
+  const addBook=(title,...copies)=>{const b=insertRow('library_books',{school_id:SCHOOL,title,author:'Made-up Author',isbn:null,tags:['test']});
+   return [b,...copies.map(([accession_no,status])=>insertRow('library_copies',{school_id:SCHOOL,book_id:b.id,accession_no,status}))];};
+  const statsBefore=await stats();
+  const [empty]=addBook('TEST-040 No Copies Yet');
+  addBook('TEST-041 All Archived',['7001','archived'],['7002','archived']);
+  addBook('TEST-042 One Archived',['7003','archived']);
+  await page.evaluate(()=>window.LibraryCloud.refresh());
+  ok(await stats()===statsBefore,'Dashboard: titles without active copies do not change Total / Borrowed / Available');
+  const [,onLoan]=addBook('TEST-043 Only On Loan',['7004','available'],['7005','archived']);
+  insertRow('library_loans',{school_id:SCHOOL,copy_id:onLoan.id,student_id:S2});
+  await page.evaluate(()=>window.LibraryCloud.refresh());
+  ok(await rowsOf('TEST-040').count()===1&&/Out of stock/.test(await rowsOf('TEST-040').textContent()),'A book with no copies: one row, "Out of stock"');
+  ok(await rowsOf('TEST-041').count()===2&&await rowsOf('TEST-041').locator('.badge-out').count()===1&&/All 2 copies are archived/.test(await rowsOf('TEST-041').first().textContent()),'Only archived copies: a row per copy, "Out of stock" said once');
+  ok(await rowsOf('TEST-041').locator('[data-cloud-action="restore-copy"]').count()===2,'Archived copies keep their restore buttons');
+  ok(await rowsOf('TEST-043').count()===2&&await rowsOf('TEST-043').locator('.badge-out').count()===0,'A book whose active copy is on loan is not out of stock');
+  ok(await rowsOf('TEST-040').locator('.btn-primary').count()===1&&/Add copy/.test(await rowsOf('TEST-040').locator('.btn-primary').textContent()),'Out-of-stock row: "Add copy" is the one main button');
+  await page.fill('#catalogSearch','7002');
+  ok(await page.locator('#catalogBody tr').count()===1&&await stock.count()===1,'Searching for the second archived copy still says "Out of stock"');
+  await page.fill('#catalogSearch','');
+  await page.selectOption('#catalogFilter',{label:'Out of stock'});
+  const listed=await page.locator('#catalogBody tr strong').allTextContents();
+  ok(listed.join('|')==='TEST-040 No Copies Yet|TEST-041 All Archived|TEST-042 One Archived','Filter "Out of stock": each title once, nothing else');
+  await page.selectOption('#catalogFilter','archived');
+  ok(await page.locator('#catalogBody tr').count()===4,'Filter "Archived": still every archived copy');
+  await nav('dashboard');
+  ok(await page.textContent('#outOfStockNote')==='3 book titles are out of stock'&&await page.isVisible('#outOfStockNote'),'Dashboard: says how many titles are out of stock');
+  // 375 px: badge and button are on the screen without scrolling sideways.
+  await page.setViewportSize({width:375,height:812});
+  ok(await page.isVisible('#outOfStockNote')&&await page.evaluate(()=>document.documentElement.scrollWidth<=375),'375 px: dashboard has no sideways scroll');
+  await nav('catalog');await page.selectOption('#catalogFilter','all');
+  const inside=async loc=>{const b=await loc.boundingBox();return Boolean(b)&&b.x>=0&&b.x+b.width<=375;};
+  for(const title of ['TEST-040','TEST-041'])ok(await inside(rowsOf(title).locator('.badge-out'))&&await inside(rowsOf(title).locator('.btn-primary')),`375 px: ${title} badge and "Add copy" are on the screen`);
+  ok(await page.evaluate(()=>{const t=document.querySelector('#page-catalog .table-wrap');return document.documentElement.scrollWidth<=375&&t.scrollWidth<=t.clientWidth;}),'375 px: catalog has no sideways scroll');
+  await page.setViewportSize({width:1280,height:900});
+  // Adding a copy, or restoring one, puts the book back in stock.
+  page.__prompt='7010';await rowsOf('TEST-040').locator('[data-cloud-action="add-copy"]').click();
+  await page.waitForSelector('#catalogBody tr:has-text("Copy #7010"):has-text("available")');
+  ok(db.library_copies.some(c=>c.book_id===empty.id&&c.accession_no==='7010')&&await rowsOf('TEST-040').locator('.badge-out').count()===0,'"Add copy" adds the copy and the book is in stock');
+  await rowsOf('Copy #7003').locator('[data-cloud-action="restore-copy"]').click();
+  await page.waitForSelector('#catalogBody tr:has-text("Copy #7003"):has-text("available")');
+  ok(await rowsOf('TEST-042').locator('.badge-out').count()===0&&await page.textContent('#outOfStockNote')==='1 book title is out of stock','Restoring a copy puts the book back in stock');
+  await rowsOf('Copy #7003').locator('[data-cloud-action="archive-copy"]').click();
+  await page.waitForSelector('#catalogBody tr:has-text("Copy #7003"):has-text("Out of stock")');
+  ok(true,'Archiving the last active copy makes the book out of stock');
+  await page.selectOption('#catalogFilter','none');
+
   // ---- Library-only librarian: finds students through the 014 functions ----
   await page.click('#logoutBtn');await page.waitForSelector('#loginPage',{state:'visible'});
+  ok(await page.innerHTML('#catalogFilter')===localFilter&&await page.inputValue('#catalogFilter')==='all'&&!(await page.evaluate(()=>getComputedStyle(document.getElementById('outOfStockNote')).display!=='none')),'Sign out: the older filter choices are back and the dashboard line is gone');
   ok(!(await page.evaluate(()=>document.body.classList.contains('cloud-mode'))),'Sign out leaves the school-database mode');
   // 55 more made-up students with past loans, and one loan of a student the school does not return: 58 ids.
   const extra=Array.from({length:55},(_,i)=>({id:uuid(),school_id:SCHOOL,admission_number:`TEST-${100+i}`,name:`Test Student ${100+i}`,class:'7',section:'B',status:i===54?'inactive':'active'}));
@@ -402,6 +456,17 @@ const LOCAL={
   ok(/run migration 014/.test(await page.textContent('#cloudBorrowHint')),'Without migration 014: the issue dialog says "ask the admin to run migration 014"');
   await page.click('#borrowModal .modal-close');rpcMode='ok';
   ok(!calls.includes('GET students'),'Library-only account never reads the students table');
+  // ---- More than 1,000 copies: every page of the list is read ----
+  const many={id:uuid(),school_id:SCHOOL,title:'TEST-900 Many Copies',author:null,isbn:null,tags:[],legacy_id:null,created_at:iso(Date.now())};
+  const last={...many,id:uuid(),title:'TEST-901 Last Copy'};db.library_books.push(many,last);
+  for(let i=0;i<1000;i++)db.library_copies.push({id:uuid(),school_id:SCHOOL,book_id:many.id,accession_no:'M'+String(i).padStart(4,'0'),status:'available',legacy_id:null,created_at:many.created_at});
+  db.library_copies.push({id:uuid(),school_id:SCHOOL,book_id:last.id,accession_no:'Z9999',status:'available',legacy_id:null,created_at:many.created_at});
+  await page.evaluate(()=>window.LibraryCloud.refresh());await page.click('button[data-page="catalog"]');
+  await page.selectOption('#catalogFilter','all');await page.fill('#catalogSearch','TEST-901');
+  await page.waitForFunction(()=>/TEST-901/.test(document.querySelector('#catalogBody').textContent));
+  const lastRow=await page.textContent('#catalogBody');
+  ok(/#Z9999/.test(lastRow)&&!/Out of stock/.test(lastRow),'A copy after the first 1,000 is read, so its book is not "Out of stock"');
+  await page.fill('#catalogSearch','');
   await page.click('#logoutBtn');await page.waitForSelector('#loginPage',{state:'visible'});
 
   // ---- Student: my loans and reservations, reserve and cancel ----
@@ -429,6 +494,6 @@ const LOCAL={
   await page.click('#studentSsoPage [data-sso-signout]');await page.waitForSelector(`${box}`,{state:'hidden'});
   ok(true,'Student sign-out hides the library lists');
   ok(errors.length===0,'No page errors'+(errors.length?': '+errors.join(' | '):''));
-  console.log(`PASS: ${passed} checks (librarian books/copies/loans/reservations, import preview -> confirm -> all duplicates, student loans/reservations)`);
+  console.log(`PASS: ${passed} checks (librarian books/copies/loans/reservations, out of stock, import preview -> confirm -> all duplicates, student loans/reservations)`);
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});
