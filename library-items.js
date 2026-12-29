@@ -4,6 +4,8 @@
    Row-level security decides who may read and change; librarians and admins may do the same things here.
    The stock (on_hand) is changed only by library_change_item_stock, which also writes the history. The database
    refuses on_hand in an insert or update, and refuses every upsert, so a new item is an insert and an edit an update.
+   Lending (migration 017) is in library-item-loans.js, loaded after this file: it uses LibraryItems.ui, and this file
+   tells it about the page through window.LibraryItemLoans (reset, open, itemsChanged, rowButton, lend).
    Needs library-import.js, library-cloud.js, librarian-signin.js and the page's own toast(). */
 (function () {
     'use strict';
@@ -71,6 +73,7 @@
         render();
     }
     const itemOf = id => items.find(i => i.id === id) || null;
+    const readItem = id => q(client().from('library_items').select(ITEM_COLS).eq('id', id).single());
     // Puts a changed item in the list. A list that is still loading may hold the old values, so it is read again.
     function put(item) {
         const merged = { ...itemOf(item.id), ...item };
@@ -82,24 +85,26 @@
     $('page-items').innerHTML = `
         <div class="card">
             <h2 class="card-title">🧰 Kits &amp; Materials</h2>
-            <div class="search-bar">
-                <input type="search" id="itemsSearch" aria-label="Search kits and materials" placeholder="Search by name, class, subject, contents..." style="flex:2;" />
-                <select id="itemsFilter" aria-label="Show">
-                    <option value="all">All</option>
-                    <option value="kit">Kits</option>
-                    <option value="material">Materials</option>
-                    <option value="out">Out of stock</option>
-                    <option value="archived">Archived</option>
-                </select>
-                <button type="button" class="btn btn-primary" id="itemsAddBtn">+ Add item</button>
+            <div id="itemsView">
+                <div class="search-bar">
+                    <input type="search" id="itemsSearch" aria-label="Search kits and materials" placeholder="Search by name, class, subject, contents..." style="flex:2;" />
+                    <select id="itemsFilter" aria-label="Show">
+                        <option value="all">All</option>
+                        <option value="kit">Kits</option>
+                        <option value="material">Materials</option>
+                        <option value="out">Out of stock</option>
+                        <option value="archived">Archived</option>
+                    </select>
+                    <button type="button" class="btn btn-primary" id="itemsAddBtn">+ Add item</button>
+                </div>
+                <p class="text-muted text-sm" id="itemsCount" role="status"></p>
+                <p class="signin-error" id="itemsError" role="alert" hidden></p>
+                <button type="button" class="btn btn-outline btn-sm" id="itemsRetryBtn" hidden>🔄 Try again</button>
+                <table class="items-table" id="itemsTable">
+                    <thead><tr><th>Name</th><th>Kind</th><th>Unit</th><th>Class</th><th>Subject</th><th>Stock</th><th>Returnable</th><th>Actions</th></tr></thead>
+                    <tbody id="itemsBody"></tbody>
+                </table>
             </div>
-            <p class="text-muted text-sm" id="itemsCount" role="status"></p>
-            <p class="signin-error" id="itemsError" role="alert" hidden></p>
-            <button type="button" class="btn btn-outline btn-sm" id="itemsRetryBtn" hidden>🔄 Try again</button>
-            <table class="items-table" id="itemsTable">
-                <thead><tr><th>Name</th><th>Kind</th><th>Unit</th><th>Class</th><th>Subject</th><th>Stock</th><th>Returnable</th><th>Actions</th></tr></thead>
-                <tbody id="itemsBody"></tbody>
-            </table>
             <p class="items-sr" id="itemsSay" role="status"></p>
         </div>`;
     document.body.insertAdjacentHTML('beforeend', `
@@ -180,7 +185,8 @@
     const cell = (label, html, empty) => `<td data-label="${label}"${empty ? ' class="items-blank"' : ''}>${html}</td>`;
     function rowHtml(i) {
         const archived = i.status === 'archived';
-        const actions = [archived ? '' : btn('stock', i, 'Update stock', 'btn-primary'), btn('history', i, 'History'), btn('edit', i, 'Edit'),
+        const lend = window.LibraryItemLoans && window.LibraryItemLoans.rowButton(i); // "Lend", "Hand out" or nothing
+        const actions = [archived ? '' : btn('stock', i, 'Update stock', 'btn-primary'), lend ? btn('lend', i, lend, 'btn-success') : '', btn('history', i, 'History'), btn('edit', i, 'Edit'),
             archived ? btn('restore', i, 'Restore') : btn('archive', i, 'Archive')];
         return `<tr data-item="${esc(i.id)}">
             <td class="items-name"><strong>${esc(i.name)}</strong>${archived ? ' <span class="tag">Archived</span>' : ''}${i.contents ? `<div class="items-contents text-muted text-sm">${esc(i.contents)}</div>` : ''}</td>
@@ -206,6 +212,7 @@
         $('itemsBody').innerHTML = list.map(rowHtml).join('')
             || `<tr><td colspan="8" class="text-center text-muted">${items.length ? 'No kits or materials found.' : 'No kits or materials yet. Add the first one.'}</td></tr>`;
         if (key) focusAction(key.itemAction, key.id); // the buttons are new: keep the keyboard where it was
+        if (window.LibraryItemLoans) window.LibraryItemLoans.itemsChanged();
     }
     // Focus on this button of this item, or its first button (Archive is Restore after archiving), or "Add item".
     function focusAction(action, id) {
@@ -222,7 +229,8 @@
     }
     // The browser gives focus back to the button that opened the window. That button may be gone (the list was drawn again).
     function afterClose() {
-        if (active && opener && (!document.activeElement || document.activeElement === document.body)) focusAction(opener.action, opener.id);
+        const at = document.activeElement; // for a moment this can still be a field of the closed window
+        if (active && opener && (!at || at === document.body || at.closest('dialog:not([open])'))) (opener.focus || focusAction)(opener.action, opener.id);
         opener = null;
     }
     // aria-disabled, not disabled: a disabled button would lose the keyboard focus.
@@ -350,7 +358,7 @@
     // Reads one item again: its stock may have been changed by someone else, or by our own change that got no answer.
     async function readStock(me, sid) {
         const sends = me.sends;
-        const item = await q(client().from('library_items').select(ITEM_COLS).eq('id', me.id).single());
+        const item = await readItem(me.id);
         if (sid !== session || stock !== me || sends !== me.sends) return; // a newer save knows better
         me.onHand = item.on_hand;
         put(item);
@@ -460,6 +468,7 @@
         edit = stock = history = opener = null;
         changing.clear();
         for (const id of ['itemDialog', 'stockDialog', 'historyDialog']) if ($(id).open) $(id).close();
+        if (window.LibraryItemLoans) window.LibraryItemLoans.reset();
         $('historyBody').innerHTML = '';
         $('itemsSearch').value = '';
         $('itemsFilter').value = 'all';
@@ -473,7 +482,11 @@
         // This page has no menu entry outside the school-database mode: do not leave it open.
         if ($('page-items').classList.contains('active')) document.querySelector('#mainNav button[data-page="dashboard"]').click();
     }
-    function open() { if (active) return load(); }
+    function open() {
+        if (!active) return;
+        if (window.LibraryItemLoans) window.LibraryItemLoans.open();
+        return load();
+    }
 
     $('itemsSearch').addEventListener('input', render);
     $('itemsFilter').addEventListener('change', render);
@@ -482,23 +495,28 @@
     $('itemsBody').addEventListener('click', event => {
         const el = event.target.closest('[data-item-action]'), item = el && itemOf(el.dataset.id);
         if (!item) return;
-        const actions = { stock: openStock, history: openHistory, edit: openEdit, archive: i => setStatus(i, 'archived'), restore: i => setStatus(i, 'active') };
+        const actions = { stock: openStock, history: openHistory, edit: openEdit, archive: i => setStatus(i, 'archived'), restore: i => setStatus(i, 'active'),
+            lend: i => window.LibraryItemLoans.lend(i) };
         actions[el.dataset.itemAction](item);
     });
     $('itemForm').onsubmit = event => { event.preventDefault(); saveItem(); };
     $('stockForm').onsubmit = event => { event.preventDefault(); saveStock(); };
     $('stockForm').addEventListener('input', () => renderStock());
     $('historyMore').onclick = loadHistory;
-    const busyIn = id => (id === 'itemDialog' && edit && edit.busy) || (id === 'stockDialog' && stock && stock.busy);
-    for (const id of ['itemDialog', 'stockDialog', 'historyDialog']) {
+    // busy(): the window waits for an answer. closed(): what to do when it is closed, before the focus goes back.
+    function wireDialog(id, busy, closed) {
         const dialog = $(id);
-        dialog.addEventListener('cancel', event => { if (busyIn(id)) event.preventDefault(); }); // Escape: wait for the answer
-        dialog.addEventListener('close', () => {
-            if (id === 'stockDialog' && active && stock && stock.unsure) load(); // closed without knowing the stock
-            afterClose();
-        });
-        dialog.querySelectorAll('[data-items-close]').forEach(b => { b.onclick = () => { if (!busyIn(id)) dialog.close(); }; });
+        dialog.addEventListener('cancel', event => { if (busy()) event.preventDefault(); }); // Escape: wait for the answer
+        dialog.addEventListener('close', () => { if (active) closed(); afterClose(); });
+        dialog.querySelectorAll('[data-items-close]').forEach(b => { b.onclick = () => { if (!busy()) dialog.close(); }; });
     }
+    wireDialog('itemDialog', () => edit && edit.busy, () => {});
+    wireDialog('stockDialog', () => stock && stock.busy, () => { if (stock && stock.unsure) load(); }); // closed without knowing the stock
+    wireDialog('historyDialog', () => false, () => {});
 
-    window.LibraryItems = { enter, leave, open };
+    window.LibraryItems = {
+        enter, leave, open,
+        ui: { client, q, isMissing, isLost, friendly, itemOf, readItem, put, load, isLoading: () => status === 'loading', render,
+            say, setText, cell, setBusy, showError, openDialog, wireDialog },
+    };
 })();
