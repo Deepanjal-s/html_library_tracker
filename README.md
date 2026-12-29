@@ -98,11 +98,14 @@ bk_001,Example Book,Example Author,9780000000000,available,fiction;class6,
 
 In the book editor, enter tags with leading hashes, such as `#fiction #class6`. CSV tag values omit the hashes.
 
-### Export and import limitations
+### Export and import notes
 
 - **Export All CSV** downloads separate books, students, and transactions files.
 - **Import All CSV** imports books and students only; transaction CSV import is not implemented.
-- CSV parsing uses simple comma and newline splitting, and export does not escape values. Avoid commas and line breaks inside field values; quoted CSV fields are not supported.
+- Reading and writing CSV is done by [library-csv.js](library-csv.js). A value may contain commas, line breaks and quote marks when it is inside double quotes, with each quote mark in the value written twice: `"Rama, ""the brave"" King"`. Export adds these quotes by itself.
+- Windows and Unix line endings, a UTF-8 byte order mark and blank lines are accepted. Missing cells at the end of a row count as empty; cells beyond the last header are ignored.
+- If a quote mark is missing or in the wrong place, the file is still imported and a message names the line to check.
+- Exported text that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a `'` in front, so Excel does not run it as a formula. Import takes that `'` away again. Plain numbers such as `-5` are not changed.
 - CSV exports omit revision arrays and some timestamps. Book import generates new timestamps and an import revision, so CSV is not a complete history backup.
 
 ## Storage and behavior notes
@@ -127,6 +130,7 @@ All runtime dependencies are loaded directly in `index.html`:
 - [index.html](index.html): application UI, styles, and logic.
 - School PIN sign-in: see the section above.
 - [library-cloud.js](library-cloud.js), [library-import.js](library-import.js), [library-student-api.js](library-student-api.js): school database screens, import, student library calls.
+- [library-csv.js](library-csv.js): reads and writes CSV files. Tests: `node --test test/library_csv.test.cjs`.
 - [SUPABASE_SCHEMA.md](SUPABASE_SCHEMA.md): where the database schema lives now.
 - [LICENSE](LICENSE): GNU Affero General Public License, version 3.
 

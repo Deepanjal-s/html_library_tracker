@@ -9,7 +9,7 @@
    library_count_students (one number for the dashboard count and "Total Students").
    They work for library-only librarians too, return only id / admission no. / name / class / section / roll no.,
    and nothing reads the students table directly.
-   Needs library-import.js, and the page's own state, toast(), setupAutocomplete(), downloadCSV() and Chart. */
+   Needs library-import.js, library-csv.js (through downloadCSV()), and the page's own state, toast(), setupAutocomplete(), downloadCSV() and Chart. */
 (function () {
     'use strict';
     const L = window.LibraryImport;
@@ -587,13 +587,12 @@
         }
     }
     function exportCsv() {
-        const cell = v => { const s = String(v == null ? '' : v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const head = ['accession_no', 'title', 'author', 'isbn', 'status', 'tags', 'borrowed_by_admission', 'due_at'];
         const out = rows().filter(r => r.copyId).map(r => {
             const s = r.loan && studentCache.get(r.loan.student_id);
-            return [r.accession, r.title, r.author, r.isbn, r.status, r.tags.join(';'), s ? s.admission : '', r.loan ? r.loan.due_at : ''].map(cell);
+            return [r.accession, r.title, r.author, r.isbn, r.status, r.tags.join(';'), s ? s.admission : '', r.loan ? r.loan.due_at : ''];
         });
-        downloadCSV([head, ...out], 'library_catalog.csv');
+        downloadCSV([head, ...out], 'library_catalog.csv'); // quoting and formula safety: library-csv.js
         toast('📤 Catalog exported.', 'success');
     }
 

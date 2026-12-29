@@ -1586,6 +1586,11 @@
                 setTimeout(() => el.remove(), 300); }, 3500);
         }
 
+        // Book and student text can come from a CSV file or a server: escape it before it goes into the page.
+        function escapeHtml(value) {
+            return window.LibraryImport.escapeHtml(value);
+        }
+
         // ========================================================================
         //  DATA PERSISTENCE (LocalStorage)
         // ========================================================================
@@ -1995,7 +2000,7 @@ async function renderStudentDashboard() {
             <div style="padding:12px;margin-bottom:10px;border-radius:8px;
                 border-left:5px solid ${color};
                 background:${color === 'red' ? '#fee2e2' : color === 'yellow' ? '#fef3c7' : '#dcfce7'};">
-                <strong>${book ? book.title : 'Unknown book'}</strong>
+                <strong>${escapeHtml(book ? book.title : 'Unknown book')}</strong>
                 <p>Due: ${due ? due.toLocaleDateString() : 'Not set'}</p>
                 <strong>${status}</strong>
             </div>
@@ -2017,7 +2022,7 @@ async function renderStudentDashboard() {
 
         return `
             <div style="padding:10px;border-bottom:1px solid #ddd;">
-                <strong>${book ? book.title : 'Book not found'}</strong>
+                <strong>${escapeHtml(book ? book.title : 'Book not found')}</strong>
                 <p>Borrowed on: ${new Date(tx.created_at).toLocaleDateString()}</p>
                 <p>Returned on: ${new Date(tx.returned_at).toLocaleDateString()}</p>
                 <span style="color:green;">Returned</span>
@@ -2036,7 +2041,7 @@ async function renderStudentDashboard() {
 
                 return `
                     <div style="padding:10px;border-bottom:1px solid #ddd;">
-                        <strong>${book ? book.title : 'Book not found'}</strong>
+                        <strong>${escapeHtml(book ? book.title : 'Book not found')}</strong>
                         <p>Status: ${r.status}</p>
                         <p>Reserved on: ${new Date(r.created_at).toLocaleDateString()}</p>
                     </div>
@@ -2053,11 +2058,11 @@ async function renderStudentDashboard() {
         catalog.length
             ? catalog.map(b => `
                 <div style="padding:10px;border-bottom:1px solid #ddd;">
-                    <strong>${b.title}</strong>
-                    <p>${b.author || 'Unknown author'}</p>
+                    <strong>${escapeHtml(b.title)}</strong>
+                    <p>${escapeHtml(b.author || 'Unknown author')}</p>
                     <span style="color:green;">Available</span>
                     <button class="btn btn-primary btn-sm"
-                        onclick="reserveBook('${b.id}')">
+                        data-id="${escapeHtml(b.id)}" onclick="reserveBook(this.dataset.id)">
                         📅 Reserve Book
                     </button>
                 </div>
@@ -2285,9 +2290,9 @@ async function renderAdminReservations() {
 
             return `
                 <div style="padding:12px;border-bottom:1px solid #ddd;">
-                    <strong>${book ? book.title : 'Book not found'}</strong>
-                    <p>Student: ${student ? student.name : 'Unknown'}</p>
-                    <p>Admission No: ${student ? student.admission_number : 'Unknown'}</p>
+                    <strong>${escapeHtml(book ? book.title : 'Book not found')}</strong>
+                    <p>Student: ${escapeHtml(student ? student.name : 'Unknown')}</p>
+                    <p>Admission No: ${escapeHtml(student ? student.admission_number : 'Unknown')}</p>
                     <p>Status: ${r.status}</p>
 
                     ${r.status === 'pending' ? `
@@ -2357,9 +2362,9 @@ async function renderActiveBorrowedBooks() {
 
             return `
                 <div style="padding:12px;border-bottom:1px solid #ddd;">
-                    <strong>${book ? book.title : 'Unknown book'}</strong>
-                    <p>Student: ${student ? student.name : 'Unknown'}</p>
-                    <p>Admission No: ${student ? student.admission_number : 'Unknown'}</p>
+                    <strong>${escapeHtml(book ? book.title : 'Unknown book')}</strong>
+                    <p>Student: ${escapeHtml(student ? student.name : 'Unknown')}</p>
+                    <p>Admission No: ${escapeHtml(student ? student.admission_number : 'Unknown')}</p>
                     <p>Due Date: ${tx.due_date ? new Date(tx.due_date).toLocaleDateString() : '-'}</p>
                     <button class="btn btn-warning btn-sm"
                         onclick="returnBorrowedBook('${tx.id}')">
@@ -2456,10 +2461,10 @@ function renderStudentsPage() {
             <tbody>
                 ${filtered.map(s => `
                     <tr>
-                        <td>${s.admissionNumber || s.id}</td>
-                        <td>${s.name}</td>
-                        <td>${s.class || '-'}</td>
-                        <td>${s.phone || '-'}</td>
+                        <td>${escapeHtml(s.admissionNumber || s.id)}</td>
+                        <td>${escapeHtml(s.name)}</td>
+                        <td>${escapeHtml(s.class || '-')}</td>
+                        <td>${escapeHtml(s.phone || '-')}</td>
                     </tr>
                 `).join('')}
             </tbody>
@@ -2486,8 +2491,8 @@ function renderDashboard() {
                     const student = state.students.find(s => s.id === tx.studentId);
                     const icon = tx.type === 'borrow' ? '📤' : '📥';
                     return `<div style="padding:6px 0;border-bottom:1px solid var(--gray-100);font-size:13px;">
-                                ${icon} <strong>${book ? book.title : 'Unknown'}</strong>
-                                → ${student ? student.name : 'Unknown'}
+                                ${icon} <strong>${escapeHtml(book ? book.title : 'Unknown')}</strong>
+                                → ${escapeHtml(student ? student.name : 'Unknown')}
                                 <span class="text-muted text-sm">(${tx.type})</span>
                                 <span class="text-muted text-sm" style="float:right;">${new Date(tx.createdAt).toLocaleString()}</span>
                             </div>`;
@@ -2514,8 +2519,8 @@ function renderDashboard() {
             }
             container.innerHTML = list.slice(0, 20).map(s =>
                 `<div style="padding:4px 0;border-bottom:1px solid var(--gray-100);font-size:13px;display:flex;justify-content:space-between;">
-                            <span><span class="tag tag-@">@${s.id}</span> ${s.name}</span>
-                            <span class="text-muted text-sm">${s.class || ''}</span>
+                            <span><span class="tag tag-@">@${escapeHtml(s.id)}</span> ${escapeHtml(s.name)}</span>
+                            <span class="text-muted text-sm">${escapeHtml(s.class || '')}</span>
                         </div>`
             ).join('');
             if (list.length > 20) {
@@ -2610,17 +2615,17 @@ async function loadAdminCatalog() {
             tbody.innerHTML = list.map(b => {
                 const statusBadge = b.status === 'available' ? 'badge-available' :
                     b.status === 'borrowed' ? 'badge-borrowed' : 'badge-archived';
-                const tags = (b.tags || []).map(t => `<span class="tag tag-#">#${t}</span>`).join(' ');
+                const tags = (b.tags || []).map(t => `<span class="tag tag-#">#${escapeHtml(t)}</span>`).join(' ');
                 const student = b.borrowedBy ? state.students.find(s => s.id === b.borrowedBy) : null;
                 return `<tr>
-                            <td><strong>${b.title}</strong>${b.isbn ? `<br><span class="text-muted text-sm">ISBN: ${b.isbn}</span>` : ''}</td>
-                            <td>${b.author || '—'}</td>
-                            <td><span class="badge ${statusBadge}">${b.status}</span></td>
+                            <td><strong>${escapeHtml(b.title)}</strong>${b.isbn ? `<br><span class="text-muted text-sm">ISBN: ${escapeHtml(b.isbn)}</span>` : ''}</td>
+                            <td>${escapeHtml(b.author || '—')}</td>
+                            <td><span class="badge ${statusBadge}">${escapeHtml(b.status)}</span></td>
                             <td>${tags || '—'}</td>
-                            <td>${student ? `${student.name} (@${student.id})` : '—'}</td>
+                            <td>${student ? `${escapeHtml(student.name)} (@${escapeHtml(student.id)})` : '—'}</td>
                             <td>
-                                <button class="btn btn-sm btn-outline" onclick="editBook('${b.id}')">✏️</button>
-                                <button class="btn btn-sm btn-danger" onclick="archiveBook('${b.id}')">📦</button>
+                                <button class="btn btn-sm btn-outline" data-id="${escapeHtml(b.id)}" onclick="editBook(this.dataset.id)">✏️</button>
+                                <button class="btn btn-sm btn-danger" data-id="${escapeHtml(b.id)}" onclick="archiveBook(this.dataset.id)">📦</button>
                             </td>
                         </tr>`;
             }).join('');
@@ -2677,8 +2682,8 @@ async function loadAdminCatalog() {
                 const status = tx.archived ? 'Archived' : 'Active';
                 const statusBadge = tx.archived ? 'badge-archived' : 'badge-available';
                 return `<tr>
-                            <td>${book ? book.title : '❌ Deleted'}</td>
-                            <td>${student ? `${student.name} (@${student.id})` : '❌ Unknown'}</td>
+                            <td>${escapeHtml(book ? book.title : '❌ Deleted')}</td>
+                            <td>${student ? `${escapeHtml(student.name)} (@${escapeHtml(student.id)})` : '❌ Unknown'}</td>
                             <td>${icon} ${tx.type}</td>
                             <td>${new Date(tx.createdAt).toLocaleString()}</td>
                             <td>${tx.createdBy || 'system'}</td>
@@ -2966,34 +2971,31 @@ function importStudentsCSV() {
 
         reader.onload = function(ev) {
             try {
-                const lines = ev.target.result.split('\n').filter(l => l.trim());
-                const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
+                const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
 
-                const idIdx = headers.findIndex(h =>
+                const idCol = headers.find(h =>
                     h.includes('admission') || h === 'admin' || h === 'id'
                 );
-                const nameIdx = headers.findIndex(h => h.includes('name'));
-                const classIdx = headers.findIndex(h => h.includes('class'));
-                const phoneIdx = headers.findIndex(h =>
+                const nameCol = headers.find(h => h.includes('name'));
+                const classCol = headers.find(h => h.includes('class'));
+                const phoneCol = headers.find(h =>
                     h.includes('phone') || h.includes('mobile') || h.includes('ph-1')
                 );
 
-                if (idIdx === -1 || nameIdx === -1) {
+                if (idCol === undefined || nameCol === undefined) {
                     toast('CSV needs admission and name columns.', 'error');
                     return;
                 }
 
                 let count = 0;
 
-                for (let i = 1; i < lines.length; i++) {
-                    const cols = lines[i].split(',').map(c => c.trim());
+                for (const { values } of rows) {
+                    const id = values[idCol].trim();
+                    const name = values[nameCol];
+                    const cls = classCol !== undefined ? values[classCol] : '';
+                    const phone = phoneCol !== undefined ? values[phoneCol].trim() : '';
 
-                    const id = cols[idIdx] || '';
-                    const name = cols[nameIdx] || '';
-                    const cls = classIdx !== -1 ? cols[classIdx] || '' : '';
-                    const phone = phoneIdx !== -1 ? cols[phoneIdx] || '' : '';
-
-                    if (!id || !name) continue;
+                    if (!id || !name.trim()) continue;
 
                     const existing = state.students.find(s =>
                         String(s.id).trim().toLowerCase() === id.toLowerCase()
@@ -3022,6 +3024,7 @@ function importStudentsCSV() {
                 saveData();
                 renderAll();
                 toast(`Imported ${count} students successfully.`, 'success');
+                warnCsvErrors(errors);
 
             } catch (err) {
                 toast('CSV error: ' + err.message, 'error');
@@ -3359,7 +3362,7 @@ function importStudentsCSV() {
                     return;
                 }
                 list.innerHTML = filtered.slice(0, 12).map(item =>
-                    `<div class="item" data-value="${item.value}" data-type="${item.type}">${item.label}</div>`
+                    `<div class="item" data-value="${escapeHtml(item.value)}" data-type="${item.type}">${escapeHtml(item.label)}</div>`
                 ).join('');
                 list.classList.add('open');
 
@@ -3490,7 +3493,7 @@ function importStudentsCSV() {
         }
 
         function downloadCSV(rows, filename) {
-            const csv = rows.map(row => row.join(',')).join('\n');
+            const csv = window.LibraryCsv.stringify(rows);
             const blob = new Blob([csv], { type: 'text/csv' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -3498,6 +3501,13 @@ function importStudentsCSV() {
             a.download = filename;
             a.click();
             URL.revokeObjectURL(url);
+        }
+
+        // The rows of a file with quote mistakes are still imported; this tells the librarian which line to check.
+        function warnCsvErrors(errors) {
+            if (!errors.length) return;
+            const more = errors.length > 1 ? ` (${errors.length - 1} more like this)` : '';
+            toast(`Please check line ${errors[0].line} of your CSV file. ${errors[0].message}${more}`, 'warning');
         }
 
 async function importBooksCSV() {
@@ -3513,18 +3523,9 @@ async function importBooksCSV() {
 
         reader.onload = async function(ev) {
             try {
-                const text = ev.target.result;
-                const lines = text.split('\n').filter(l => l.trim());
-                const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
+                const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
 
-                const idIdx = headers.indexOf('id');
-                const titleIdx = headers.indexOf('title');
-                const authorIdx = headers.indexOf('author');
-                const isbnIdx = headers.indexOf('isbn');
-                const statusIdx = headers.indexOf('status');
-                const tagsIdx = headers.indexOf('tags');
-
-                if (titleIdx === -1) {
+                if (!headers.includes('title')) {
                     toast('CSV must have "title" column.', 'error');
                     return;
                 }
@@ -3539,24 +3540,21 @@ async function importBooksCSV() {
                 const token = await currentUser.getIdToken();
                 let count = 0;
 
-                for (let i = 1; i < lines.length; i++) {
-                    const cols = lines[i].split(',').map(c => c.trim());
-                    const title = cols[titleIdx] || '';
+                for (const { line, values } of rows) {
+                    const title = values.title;
 
-                    if (!title) continue;
+                    if (!title.trim()) continue;
 
-                    const id = idIdx !== -1 && cols[idIdx]
-                        ? cols[idIdx]
-                        : 'bk_' + Date.now() + '_' + i;
+                    const id = (values.id || '').trim() || 'bk_' + Date.now() + '_' + line;
 
                     const existing = state.books.find(b => b.id === id);
 
                     const bookData = {
                         title,
-                        author: authorIdx !== -1 ? cols[authorIdx] || '' : '',
-                        isbn: isbnIdx !== -1 ? cols[isbnIdx] || '' : '',
-                        status: statusIdx !== -1 ? cols[statusIdx] || 'available' : 'available',
-                        tags: tagsIdx !== -1 ? cols[tagsIdx].split(';').filter(t => t) : []
+                        author: values.author || '',
+                        isbn: (values.isbn || '').trim(),
+                        status: (values.status || '').trim() || 'available',
+                        tags: (values.tags || '').split(';').filter(t => t)
                     };
 
                     const response = await fetch(
@@ -3586,6 +3584,7 @@ async function importBooksCSV() {
                 renderAll();
 
                 toast(`Imported ${count} books into Supabase successfully.`, 'success');
+                warnCsvErrors(errors);
 
             } catch (err) {
                 console.error('CSV import error:', err);
@@ -3613,22 +3612,16 @@ async function importBooksCSV() {
                     const reader = new FileReader();
                     reader.onload = function(ev) {
                         try {
-                            const text = ev.target.result;
-                            const lines = text.split('\n').filter(l => l.trim());
-                            const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-                            const idIdx = headers.indexOf('id');
-                            const nameIdx = headers.indexOf('name');
-                            const classIdx = headers.indexOf('class');
-                            if (idIdx === -1 || nameIdx === -1) { toast('Students CSV must have "id" and "name".',
+                            const { headers, rows, errors } = window.LibraryCsv.parse(ev.target.result);
+                            if (!headers.includes('id') || !headers.includes('name')) { toast('Students CSV must have "id" and "name".',
                                     'error'); return; }
                             let count = 0;
-                            for (let i = 1; i < lines.length; i++) {
-                                const cols = lines[i].split(',').map(c => c.trim());
-                                const id = cols[idIdx] || '';
-                                const name = cols[nameIdx] || '';
-                                if (!id || !name) continue;
+                            for (const { values } of rows) {
+                                const id = values.id.trim();
+                                const name = values.name;
+                                if (!id || !name.trim()) continue;
                                 const existing = state.students.find(s => s.id === id);
-                                const student = { id, name, class: classIdx !== -1 ? cols[classIdx] || '' : '',
+                                const student = { id, name, class: values.class || '',
                                     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
                                 if (existing) Object.assign(existing, student);
                                 else state.students.push(student);
@@ -3637,6 +3630,7 @@ async function importBooksCSV() {
                             saveData();
                             renderAll();
                             toast(`✅ Imported ${count} students.`, 'success');
+                            warnCsvErrors(errors);
                         } catch (err) { toast('❌ Student CSV error: ' + err.message, 'error'); }
                     };
                     reader.readAsText(file);
@@ -3713,6 +3707,7 @@ async function importBooksCSV() {
     <!-- School PIN sign-in: librarians (Supabase email + password, library-cloud.js) and students (sso.technikh.com) -->
     <script src="school-connection.js"></script>
     <script src="library-import.js"></script>
+    <script src="library-csv.js"></script>
     <script src="library-cloud.js"></script>
     <script src="librarian-signin.js"></script>
     <script type="module" src="library-student-sso.js"></script>
