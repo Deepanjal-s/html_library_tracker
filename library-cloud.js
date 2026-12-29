@@ -31,6 +31,17 @@
         if (error) throw error;
         return rows;
     }
+    // Supabase gives at most 1,000 rows per request, so a long list is read page by page. A missing page of copies
+    // would make their books look out of stock. The order must be the same every time: end it with a unique column.
+    const PAGE_ROWS = 1000;
+    async function qAll(build) {
+        const all = [];
+        for (;;) {
+            const page = (await q(build().range(all.length, all.length + PAGE_ROWS - 1))) || [];
+            all.push(...page);
+            if (page.length < PAGE_ROWS) return all;
+        }
+    }
     function friendly(error) {
         const code = error && error.code, msg = String((error && error.message) || '');
         if (code === '23505') {
@@ -55,9 +66,9 @@
         if (!data.schoolId) data.schoolId = await q(sb.rpc('ledger_school_id'));
         if (!data.userId) { const { data: u } = await sb.auth.getUser(); data.userId = u && u.user ? u.user.id : null; }
         const [books, copies, openLoans, pastLoans, reservations, studentTotal] = await Promise.all([
-            q(sb.from('library_books').select('id,title,author,isbn,tags,created_at').order('title').limit(5000)),
-            q(sb.from('library_copies').select('id,book_id,accession_no,status,created_at').order('accession_no').limit(10000)),
-            q(sb.from('library_loans').select(LOAN_COLS).is('returned_at', null).order('due_at').limit(5000)),
+            qAll(() => sb.from('library_books').select('id,title,author,isbn,tags,created_at').order('title').order('id')),
+            qAll(() => sb.from('library_copies').select('id,book_id,accession_no,status,created_at').order('accession_no').order('id')),
+            qAll(() => sb.from('library_loans').select(LOAN_COLS).is('returned_at', null).order('due_at').order('id')),
             q(sb.from('library_loans').select(LOAN_COLS).not('returned_at', 'is', null).order('returned_at', { ascending: false }).limit(300)),
             q(sb.from('library_reservations').select('id,book_id,student_id,status,loan_id,created_at,updated_at').order('created_at', { ascending: false }).limit(500)),
             countStudents(sb),

@@ -110,14 +110,15 @@ function rest(method,url,body,headers){
  if(!(path in db))throw new PgError('42P01','relation does not exist',404);
  // Row-level security: a Library-only account cannot read students (the Ledger's students policy).
  const visible=()=>path==='students'&&users[currentUser.email][0]!=='ledger'?[]:db[path];
- const filters=[...url.searchParams].filter(([k])=>!['select','order','limit','columns'].includes(k));
+ const filters=[...url.searchParams].filter(([k])=>!['select','order','limit','offset','columns'].includes(k));
  const match=row=>filters.every(([k,v])=>{const x=row[k];
   if(v==='is.null')return x==null;if(v==='not.is.null')return x!=null;if(v.startsWith('eq.'))return String(x)===v.slice(3);
   if(v.startsWith('in.('))return v.slice(4,-1).split(',').includes(String(x));throw new Error('filter '+k+'='+v);});
  if(method==='GET'){
   let rows=visible().filter(match);const order=url.searchParams.get('order');
   if(order){const [col,dir]=order.split('.');rows=[...rows].sort((a,b)=>(String(a[col]??'')<String(b[col]??'')?-1:String(a[col]??'')>String(b[col]??'')?1:0)*(dir==='desc'?-1:1));}
-  return rows.slice(0,Number(url.searchParams.get('limit')||1e9));
+  // Like Supabase: at most 1,000 rows per request, whatever limit was asked for.
+  const from=Number(url.searchParams.get('offset')||0);return rows.slice(from,from+Math.min(1000,Number(url.searchParams.get('limit')||1000)));
  }
  if(method==='POST')return (Array.isArray(body)?body:[body]).map(r=>insertRow(path,r));
  if(method==='PATCH'){const rows=db[path].filter(match);rows.forEach(r=>Object.assign(r,body,{updated_at:iso(Date.now())}));return rows;}
@@ -455,6 +456,17 @@ const LOCAL={
   ok(/run migration 014/.test(await page.textContent('#cloudBorrowHint')),'Without migration 014: the issue dialog says "ask the admin to run migration 014"');
   await page.click('#borrowModal .modal-close');rpcMode='ok';
   ok(!calls.includes('GET students'),'Library-only account never reads the students table');
+  // ---- More than 1,000 copies: every page of the list is read ----
+  const many={id:uuid(),school_id:SCHOOL,title:'TEST-900 Many Copies',author:null,isbn:null,tags:[],legacy_id:null,created_at:iso(Date.now())};
+  const last={...many,id:uuid(),title:'TEST-901 Last Copy'};db.library_books.push(many,last);
+  for(let i=0;i<1000;i++)db.library_copies.push({id:uuid(),school_id:SCHOOL,book_id:many.id,accession_no:'M'+String(i).padStart(4,'0'),status:'available',legacy_id:null,created_at:many.created_at});
+  db.library_copies.push({id:uuid(),school_id:SCHOOL,book_id:last.id,accession_no:'Z9999',status:'available',legacy_id:null,created_at:many.created_at});
+  await page.evaluate(()=>window.LibraryCloud.refresh());await page.click('button[data-page="catalog"]');
+  await page.selectOption('#catalogFilter','all');await page.fill('#catalogSearch','TEST-901');
+  await page.waitForFunction(()=>/TEST-901/.test(document.querySelector('#catalogBody').textContent));
+  const lastRow=await page.textContent('#catalogBody');
+  ok(/#Z9999/.test(lastRow)&&!/Out of stock/.test(lastRow),'A copy after the first 1,000 is read, so its book is not "Out of stock"');
+  await page.fill('#catalogSearch','');
   await page.click('#logoutBtn');await page.waitForSelector('#loginPage',{state:'visible'});
 
   // ---- Student: my loans and reservations, reserve and cancel ----
