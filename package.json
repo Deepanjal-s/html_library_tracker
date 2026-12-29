@@ -4,7 +4,7 @@
   "description": "A browser-based school library tracker built in a single `index.html` file. Librarians signed in with the school PIN keep books, copies, loans and reservations in the school's Supabase database; students see their loans and reservations through the shared school sign-in.",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/library_import.test.cjs",
+    "test": "node --test test/library_import.test.cjs test/library_csv.test.cjs",
     "start": "node server.js"
   },
   "repository": {
