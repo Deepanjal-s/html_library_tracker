@@ -11,7 +11,7 @@
     const { escapeHtml: esc, formatDate } = window.LibraryImport;
     const ui = window.LibraryItems.ui, { q, client, itemOf, say, setText, setBusy, showError, cell } = ui;
     const $ = id => document.getElementById(id);
-    const LOAN_COLS = 'id,item_id,student_id,qty,returned_qty,lost_qty,issued_at,due_at,closed_at,note';
+    const LOAN_COLS = 'id,item_id,student_id,qty,returned_qty,lost_qty,issued_at,due_at,closed_at,note,lost_note';
     const PAGE_ROWS = 1000;  // Supabase gives at most 1,000 rows per request
     const FINISHED_ROWS = 50;
     const ID_CHUNK = 50;     // library_get_students takes at most 50 ids
@@ -229,7 +229,7 @@
     function rowHtml(l) {
         const s = students.get(l.student_id), late = isLate(l), name = itemName(l.item_id);
         const start = `<tr data-loan="${esc(l.id)}">
-            <td class="items-name"><strong>${esc(name)}</strong>${l.note ? `<div class="items-contents text-muted text-sm">${esc(l.note)}</div>` : ''}</td>
+            <td class="items-name"><strong>${esc(name)}</strong>${l.note ? `<div class="items-contents text-muted text-sm">${esc(l.note)}</div>` : ''}${l.lost_note ? `<div class="items-contents text-muted text-sm">Lost or broken: ${esc(l.lost_note)}</div>` : ''}</td>
             ${cell('Student', `${esc(studentName(l.student_id))}${s ? `<div class="text-muted text-sm">${esc(studentDetails(s))}</div>` : ''}`)}`;
         if (l.closed_at) return `${start}
             ${cell('Result', esc(resultText(l)))}
@@ -525,7 +525,7 @@
     }
     async function saveBack() {
         if (!back || back.busy || back.left === 0) return;
-        const sid = session, me = back, returned = wholeNumber('backReturned'), lost = wholeNumber('backLost'), before = me.left;
+        const sid = session, me = back, returned = wholeNumber('backReturned'), lost = wholeNumber('backLost'), before = me.left, note = $('backNote').value.trim() || null;
         const failed = message => showError('backDialog', 'backError', message);
         failed('');
         if (!me.unsure) {
@@ -537,11 +537,11 @@
         try {
             if (me.unsure) { await checkBack(me, sid, failed); return; }
             me.sends++;
-            const result = await q(client().rpc('library_return_item', { p_loan: me.id, p_left: before, p_returned: returned, p_lost: lost, p_note: $('backNote').value.trim() || null }));
+            const result = await q(client().rpc('library_return_item', { p_loan: me.id, p_left: before, p_returned: returned, p_lost: lost, p_note: note }));
             if (sid !== session) return;
             const loan = openLoans.find(l => l.id === me.id);
             $('backDialog').close();
-            if (loan) putLoan({ ...loan, returned_qty: loan.qty - loan.lost_qty - lost - result.left, lost_qty: loan.lost_qty + lost, closed_at: result.closed ? new Date().toISOString() : null });
+            if (loan) putLoan({ ...loan, returned_qty: loan.qty - loan.lost_qty - lost - result.left, lost_qty: loan.lost_qty + lost, lost_note: lost && note ? [loan.lost_note, note].filter(Boolean).join('; ') : loan.lost_note, closed_at: result.closed ? new Date().toISOString() : null });
             ui.put({ id: me.itemId, on_hand: result.on_hand });
             const what = [returned && `${returned} came back`, lost && `${lost} lost or broken`].filter(Boolean).join(', ');
             say(`"${itemName(me.itemId)}" from ${me.student}: ${what}. ${staysText(result.left)} ${result.on_hand} in stock now.`, 'success');

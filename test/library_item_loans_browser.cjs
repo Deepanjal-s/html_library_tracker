@@ -29,7 +29,7 @@ function addMove(item,delta,reason,more={}){
 }
 function addLoan(item,student,qty,dueDays,more={}){
  const loan={id:crypto.randomUUID(),school_id:SCHOOL,item_id:item.id,student_id:student.id||student,qty,returned_qty:0,lost_qty:0,issued_at:new Date(Date.now()+(dueDays-14)*DAY).toISOString(),
-  due_at:new Date(Date.now()+dueDays*DAY).toISOString(),closed_at:null,note:null,request_id:null,issued_by:'u',...more};db.library_item_loans.push(loan);return loan;
+  due_at:new Date(Date.now()+dueDays*DAY).toISOString(),closed_at:null,note:null,lost_note:null,request_id:null,issued_by:'u',...more};db.library_item_loans.push(loan);return loan;
 }
 const refuse=(message,code='P0001')=>{throw new PgError(code,message);};
 const whole=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
@@ -54,7 +54,7 @@ function giveBack({p_loan,p_left,p_returned,p_lost=0,p_note=null}){
  const item=db.library_items.find(i=>i.id===loan.item_id),left=loan.qty-loan.returned_qty-loan.lost_qty;
  if(loan.closed_at||left!==p_left)refuse('This loan was changed meanwhile. Look at it again.');
  if(p_returned+p_lost>left)refuse(`Only ${left} still out.`,'22023');
- loan.returned_qty+=p_returned;loan.lost_qty+=p_lost;
+ loan.returned_qty+=p_returned;loan.lost_qty+=p_lost;if(p_lost&&note)loan.lost_note=[loan.lost_note,note].filter(Boolean).join('; ');
  if(p_returned)addMove(item,p_returned,'return',{loan_id:loan.id,student_id:loan.student_id,note});
  if(p_returned+p_lost===left)loan.closed_at=new Date().toISOString();
  return {loan_id:loan.id,item_id:item.id,on_hand:item.on_hand,left:left-p_returned-p_lost,closed:loan.closed_at!==null};
@@ -290,6 +290,7 @@ const meera=addStudent('Meera Iyer','TEST-005','8','A');
   await page.fill('#backReturned','2');await page.fill('#backLost','1');await page.fill('#backNote',' One broke ');ok(await text('#backPreview')==='After saving: 1 stays out.','Take back: "1 stays out"');
   await twice('backSave');await closed('#backDialog');
   ok(returns().length===1&&JSON.stringify(returns()[0].body)===JSON.stringify({p_loan:later.id,p_left:4,p_returned:2,p_lost:1,p_note:'One broke'}),'Take back: a double click sends once, with the number shown as p_left');
+  ok((await loanRow(later).innerText()).includes('Lost or broken: One broke'),'The note about lost ones is shown on the loan');
   ok(scissors.on_hand===10&&await loanRow(later).locator('[data-left]').innerText()==='1'&&/2 came back, 1 lost or broken\. 1 stays out\. 10 in stock now/.test(await text('#itemsSay'))&&await focusOn(later.id),'Take back: only what came back is in stock; the row, the message and the focus are right');
   await takeBack(later).click();later.returned_qty=2;later.qty=6;await page.click('#backSave');await has('#backError','changed meanwhile');await has('#backLeft','3');
   ok(await text('#backError')==='This loan was changed meanwhile. Look at it again.'&&await page.inputValue('#backReturned')==='1','Changed meanwhile: the message, the number is read again, what was typed stays');
